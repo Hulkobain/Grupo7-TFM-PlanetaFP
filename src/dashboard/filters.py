@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import MutableMapping, Sequence
+from collections.abc import Mapping, MutableMapping, Sequence
 from datetime import date
 from typing import TypedDict
 
@@ -98,12 +98,18 @@ def demo_region_risk(shipments: Sequence[DemoShipment]) -> dict[str, float]:
     }
 
 
-def demo_map_points(shipments: Sequence[DemoShipment]) -> list[dict[str, float]]:
+def demo_map_points(
+    shipments: Sequence[DemoShipment],
+    coordinates: Mapping[str, tuple[float, float]] | None = None,
+) -> list[dict[str, float]]:
+    """Puntos del mapa; por defecto usa las coordenadas de ejemplo.
+
+    El dashboard pasa las coordenadas leídas de PostgreSQL para que el mapa
+    funcione con las regiones reales de DataCo.
+    """
+    lookup = coordinates if coordinates is not None else DEMO_REGION_COORDINATES
     return [
-        {
-            "lat": DEMO_REGION_COORDINATES[shipment["region"]][0],
-            "lon": DEMO_REGION_COORDINATES[shipment["region"]][1],
-        }
+        {"lat": lookup[shipment["region"]][0], "lon": lookup[shipment["region"]][1]}
         for shipment in shipments
-        if shipment["region"] in DEMO_REGION_COORDINATES
+        if shipment["region"] in lookup
     ]

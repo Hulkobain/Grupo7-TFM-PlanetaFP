@@ -32,15 +32,24 @@ Grupo7-TFM-PlanetaFP/
 ├── data/
 │   ├── raw/        # datos crudos, p. ej. DataCoSupplyChainDataset.csv (gitignored)
 │   └── cleaned/    # datos limpios generados por el pipeline (gitignored)
+├── docker/
+│   └── db/
+│       └── init/   # esquema y semilla SQL montados en el contenedor de PostgreSQL
 ├── docs/
 ├── environment/
+├── scripts/
+│   └── generate_db_seed.py  # genera el SQL de semilla desde el CSV local
 ├── src/
 │   ├── api/
 │   │   ├── main.py
 │   │   ├── schemas.py
+│   │   ├── inference.py
 │   │   └── webhooks.py
 │   ├── dashboard/
-│   │   └── app.py
+│   │   ├── app.py
+│   │   ├── api_client.py
+│   │   ├── db_client.py
+│   │   └── filters.py
 │   ├── data/
 │   │   └── clean.py
 │   └── ml/
@@ -52,11 +61,6 @@ Grupo7-TFM-PlanetaFP/
 │       ├── compare.py
 │       └── train.py
 ├── tests/
-├── environment/
-│   ├── requirements.txt
-│   ├── requirements-api.txt
-│   ├── requirements-dashboard.txt
-│   └── requirements-ml.txt
 ├── Dockerfile
 ├── docker-compose.yml
 └── README.md
@@ -67,12 +71,19 @@ Grupo7-TFM-PlanetaFP/
 La API FastAPI expone:
 
 - `GET /health`: comprobación de disponibilidad del servicio.
-- `POST /ingest`: valida un envío, lo transforma con las features del modelo y
-  devuelve los datos normalizados junto con la predicción. No persiste los
-  registros.
-- `POST /predict`: valida el mismo contrato y devuelve la predicción real del
-  modelo. Ambos endpoints responden `503 Service Unavailable` si el artefacto
-  no está configurado; no generan predicciones simuladas.
+- `POST /ingest`: valida un envío, obtiene su predicción y **guarda el pedido y
+  sus líneas en la base de datos**. La respuesta incluye `shipment_id`, el
+  identificador asignado al registro.
+- `POST /predict`: valida el mismo contrato y devuelve solo la predicción, sin
+  escribir nada. Ambos endpoints responden `503 Service Unavailable` si el
+  artefacto del modelo no está configurado; no generan predicciones simuladas.
+
+El histórico de pedidos está en PostgreSQL y el dashboard lo consulta
+directamente. Los pedidos enviados a `/ingest` se añaden a ese histórico y
+aparecen en el panel con `source = 'ingest'` y estado `Estimado` (es una
+previsión, no un resultado de entrega confirmado). Si `DATABASE_URL` no está
+configurada, `/ingest` sigue respondiendo pero `shipment_id` es `null` y no se
+guarda nada; en Compose la variable siempre está disponible.
 
 La respuesta indica `delay_risk` como aviso preventivo cuando la probabilidad
 alcanza el umbral (0,5 por ahora); no confirma que el pedido vaya a retrasarse.
@@ -145,33 +156,99 @@ uvicorn src.api.main:app --reload
 ```
 
 La documentación interactiva está disponible en `http://127.0.0.1:8000/docs`.
-Para ejecutar las pruebas: `python -m pytest`.
+Para ejecutar las pruebas: `python -m pytest`. Las consultas del dashboard se
+prueban con SQLite en memoria (`tests/test_dashboard_db.py`), así que no hace
+falta levantar PostgreSQL para pasar la suite.
 Para ejecutar el panel localmente, instala también
 `environment\requirements-dashboard.txt` y usa
 `streamlit run src\dashboard\app.py`.
 
 ### Ejecución con Docker
 
-Docker Compose levanta la API y el panel Streamlit inicial. El panel comprueba
-la disponibilidad de la API mediante la red interna de Compose; los datos
+Docker Compose levanta tres servicios: `api` (FastAPI), `dashboard` (Streamlit) y
+`db` (PostgreSQL 16). El panel comprueba la API y consulta el histórico de
+pedidos directamente en PostgreSQL mediante la red interna de Compose; los datos
 crudos y las pruebas se excluyen del contexto de construcción.
 
+Antes del primer arranque, copia la plantilla y sustituye la contraseña de
+ejemplo por un valor propio. El `.env` real está gitignored; no se sube al repo.
+
 ```powershell
+Copy-Item .env.example .env   # ajusta POSTGRES_PASSWORD
 docker compose up --build
 ```
 
 La API queda disponible en `http://localhost:8000` y el dashboard en
-`http://localhost:8501`. Compose espera a que la API supere su healthcheck antes
-de iniciar el panel. Los puertos del host se pueden cambiar con las variables
-`API_PORT` y `DASHBOARD_PORT`.
+`http://localhost:8501`. PostgreSQL **no publica puerto en el host**: se accede
+por la red interna de Compose o con `docker compose exec db psql ...`. Compose
+exige `POSTGRES_DB`, `POSTGRES_USER` y `POSTGRES_PASSWORD` en `.env` (sin valores
+por defecto versionados) y espera a que `api` y `db` superen sus *healthchecks*
+antes de iniciar el panel. Los puertos del host se cambian con `API_PORT` y
+`DASHBOARD_PORT`.
 
-El Dockerfile define objetivos de construcción independientes (`api` y 
-`dashboard`) sobre `python:3.10-slim`. El dashboard actual es la base de la Torre de Control: comprueba la salud de
-la API y reserva las vistas de indicadores operativos, riesgo regional y envíos
-recientes. Muestra estados vacíos explícitos en lugar de inventar predicciones.
-La API ya ofrece inferencia de riesgo por envío. Todavía no ofrece un histórico,
-agregados ni coordenadas para alimentar las vistas de mapa e indicadores; estas
-se conectarán cuando estén disponibles los datos y contratos correspondientes.
+El Dockerfile define objetivos de construcción independientes (`api` y
+`dashboard`) sobre `python:3.10-slim`. Ambos comparten `src/db/client.py` e
+instalan SQLAlchemy y psycopg: la API escribe los pedidos que llegan a `/ingest`
+y el dashboard solo lee. `/predict` no accede a la base de datos.
+
+#### Base de datos de ejemplo
+
+La base de datos se inicializa con `docker/db/init/01_schema.sql` y
+`docker/db/init/02_sample_orders.sql`, que se montan en
+`/docker-entrypoint-initdb.d`. Los scripts solo se ejecutan **cuando el volumen
+`pgdata` está vacío**; los datos sobreviven a `docker compose down`, pero no a
+`docker compose down -v`.
+
+La semilla contiene **24 pedidos reales de DataCo** (73 líneas) elegidos de forma
+determinista y estratificados por `Late_delivery_risk`. Solo incluye el contrato
+de `/predict`, `Order Id`/`Order Item Id` y la etiqueta histórica: no hay nombres,
+correos, identificadores de cliente ni direcciones. La probabilidad de retraso se
+calculó offline con el modelo versionado; `risk_level` aplica los cubos visuales
+del dashboard (`Alto ≥ 0,65`, `Medio ≥ 0,4`), distintos del umbral del modelo
+(`0,5`). La tabla `regions` guarda coordenadas orientativas por región de DataCo
+para el mapa.
+
+Para regenerar el SQL de semilla desde el CSV local (gitignored):
+
+```bash
+.venv/bin/python -m scripts.generate_db_seed
+```
+
+Variables relacionadas:
+
+- `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`: obligatorias en `.env`;
+  `.env.example` solo contiene un marcador de posición y Compose no tiene
+  *defaults* para ellas.
+- `DATABASE_URL`: la usan tanto la API como Streamlit cuando se ejecutan fuera
+  de Docker. Compose la construye a partir de las variables anteriores usando el
+  host `db`.
+- No hay puerto de BD publicado por defecto. Para usar un cliente gráfico,
+  descomenta temporalmente el bloque `ports` del servicio `db` en
+  `docker-compose.yml` y apunta el cliente a `localhost:5432`.
+
+Consultas útiles (ajusta usuario y base de datos si cambiaste los valores):
+
+```bash
+docker compose exec db psql -U app -d supplychain -c "SELECT COUNT(*) FROM shipments;"
+docker compose exec db psql -U app -d supplychain -c \
+  "SELECT shipment_id, order_date, source, risk_level, status FROM shipments WHERE source = 'ingest';"
+docker compose logs -f db
+docker compose down -v   # borra el volumen y vuelve a cargar la semilla
+```
+
+Para comprobar que un pedido se registra de extremo a extremo:
+
+```bash
+curl -sS -X POST http://localhost:8000/ingest \
+  -H 'Content-Type: application/json' \
+  -d '{"order_date":"2026-10-16T10:30:00Z","shipping_mode":"Standard Class","customer_segment":"Consumer","market":"Europe","order_region":"Western Europe","order_items":[{"product_category_id":12,"product_price":49.99,"order_item_quantity":2,"order_item_discount":5.0}]}'
+```
+
+El dashboard muestra el número de pedidos y el rango de fechas leídos de PostgreSQL,
+aplica los filtros en SQL y muestra un estado vacío explícito si la conexión
+falla. Los pedidos registrados por `/ingest` aparecen junto a la semilla en
+cuanto se actualiza la vista. Las coordenadas del mapa vienen de la tabla
+`regions`, no del código.
 
 ## Entrenamiento del modelo (XGBoost) y comparación con LightGBM
 
