@@ -7,11 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import xgboost as xgb
 
 from src.data.clean import build_shipment_features
 
-from .schemas import PredictionResponse
+from .schemas import FeatureContribution, PredictionResponse
 
 logger = logging.getLogger(__name__)
 DEFAULT_MODEL_ARTIFACT_DIR = Path("src/ml/artifacts")
@@ -46,7 +47,38 @@ class InferenceService:
             delay_risk=probability >= self._threshold,
             delay_probability=probability,
             threshold=self._threshold,
+            feature_contributions=self._feature_contributions(features),
         )
+
+    def _feature_contributions(
+        self,
+        features: pd.DataFrame,
+    ) -> list[FeatureContribution]:
+        contribution_matrix = np.asarray(
+            self._model.get_booster().predict(
+                xgb.DMatrix(features, feature_names=self._feature_names),
+                pred_contribs=True,
+            ),
+            dtype=float,
+        )
+        expected_width = len(self._feature_names) + 1
+        if contribution_matrix.shape != (1, expected_width):
+            raise RuntimeError(
+                "El modelo devolvió contribuciones con forma inesperada: "
+                f"{contribution_matrix.shape}"
+            )
+
+        contributions = contribution_matrix[0, :-1]
+        if not np.isfinite(contributions).all():
+            raise RuntimeError("El modelo devolvió contribuciones inválidas")
+        top_indices = np.argsort(np.abs(contributions))[::-1][:5]
+        return [
+            FeatureContribution(
+                feature=self._feature_names[int(index)],
+                contribution=float(contributions[index]),
+            )
+            for index in top_indices
+        ]
 
 
 def load_inference_service(

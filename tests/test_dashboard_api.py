@@ -104,6 +104,9 @@ def test_generate_demo_prediction_returns_summary_payload() -> None:
     assert 0.0 <= result["delay_probability"] <= 1.0
     assert result["risk_level"] in {"Bajo", "Medio", "Alto"}
     assert "timestamp" in result
+    assert result["explanation"]["method"] == "Reglas de demostración"
+    assert "no son atribuciones SHAP" in result["explanation"]["note"]
+    assert result["explanation"]["factors"]
 
 
 def test_predict_shipment_handles_timeout_error(monkeypatch) -> None:

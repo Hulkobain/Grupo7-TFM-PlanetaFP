@@ -57,7 +57,10 @@ async def _predict(
         try:
             await send_high_risk_alert(
                 shipment.model_dump(mode="json"),
-                prediction.model_dump(mode="json"),
+                prediction.model_dump(
+                    mode="json",
+                    exclude={"feature_contributions"},
+                ),
                 webhook_client,
             )
         except (httpx.HTTPError, ValueError):
@@ -70,6 +73,7 @@ async def _predict(
 @app.post(
     "/ingest",
     response_model=IngestResponse,
+    response_model_exclude_none=True,
     status_code=status.HTTP_200_OK,
     tags=["shipments"],
 )
@@ -88,6 +92,7 @@ async def ingest_shipment(
 @app.post(
     "/predict",
     response_model=PredictionResponse,
+    response_model_exclude_none=True,
     tags=["predictions"],
 )
 async def predict_shipment(

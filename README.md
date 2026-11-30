@@ -76,8 +76,11 @@ La API FastAPI expone:
 
 La respuesta indica `delay_risk` como aviso preventivo cuando la probabilidad
 alcanza el umbral (0,5 por ahora); no confirma que el pedido vaya a retrasarse.
-También devuelve la probabilidad y el umbral aplicado. El equipo revisará el
-equilibrio entre falsas alarmas y retrasos no detectados antes de cambiarlo.
+También devuelve la probabilidad, el umbral aplicado y hasta cinco
+contribuciones SHAP de mayor magnitud. Estas contribuciones explican el margen
+del modelo en escala log-odds: no son porcentajes ni relaciones causales. El
+equipo revisará el equilibrio entre falsas alarmas y retrasos no detectados
+antes de cambiar el umbral.
 
 El contrato inicial contiene solo atributos disponibles al crear el pedido y
 excluye identificadores personales y variables de resultado que podrían causar
@@ -165,13 +168,38 @@ La API queda disponible en `http://localhost:8000` y el dashboard en
 de iniciar el panel. Los puertos del host se pueden cambiar con las variables
 `API_PORT` y `DASHBOARD_PORT`.
 
-El Dockerfile define objetivos de construcción independientes (`api` y 
-`dashboard`) sobre `python:3.10-slim`. El dashboard actual es la base de la Torre de Control: comprueba la salud de
-la API y reserva las vistas de indicadores operativos, riesgo regional y envíos
-recientes. Muestra estados vacíos explícitos en lugar de inventar predicciones.
-La API ya ofrece inferencia de riesgo por envío. Todavía no ofrece un histórico,
-agregados ni coordenadas para alimentar las vistas de mapa e indicadores; estas
-se conectarán cuando estén disponibles los datos y contratos correspondientes.
+El Dockerfile define objetivos de construcción independientes (`api` y
+`dashboard`) sobre `python:3.10-slim`. La Torre de Control comprueba la salud de
+la API y permite simular pedidos. El `Centro de control` destaca las alertas de
+muestra, el pedido con mayor probabilidad y el ranking de riesgo. `Análisis de
+riesgo` presenta la evolución diaria, el riesgo por región y un mapa interactivo
+de pedidos con agrupación dinámica al alejar el zoom. Al seleccionar un marcador
+se consultan los pedidos, estados y riesgos de su región, con una acción para
+filtrar la tabla. El mapa y la tabla respetan los filtros por fecha, riesgo,
+región y búsqueda. Los resultados se pueden descargar como CSV o informe
+Markdown; los filtros frecuentes se guardan como vistas reutilizables.
+
+La navegación se divide en `Centro de control`, `Gestión de alertas`,
+`Análisis de riesgo` y `Simular pedido`. La pestaña de alertas separa las
+acciones de asignación y seguimiento del resumen operativo. El mapa usa el
+fondo cartográfico Esri, cuyos topónimos se muestran en inglés.
+
+Los avisos se activan desde el 60 % de probabilidad y admiten asignación,
+reconocimiento, notas, resolución y reapertura, con historial de cambios. Las
+alertas y vistas se guardan en SQLite en `data/dashboard.sqlite3` por defecto;
+se puede cambiar la ruta mediante `DASHBOARD_DB_PATH`. Compose monta el volumen
+persistente `dashboard-data` en `/persistent`. Este almacenamiento es local a la
+instancia y no sincroniza usuarios ni reemplaza un sistema de alertas real.
+
+La comparación enfrenta periodos contiguos de igual duración con desgloses por
+estado o región, usando exclusivamente pedidos demostrativos, no histórico
+real. El panel de calidad revisa los registros y muestra que la frescura de
+fuentes reales no está disponible; no interpreta la fecha del pedido como fecha
+de ingestión. Hay 36 pedidos de ejemplo repartidos en 16 regiones; los 12
+añadidos cubren regiones distintas de las cuatro originales. Las coordenadas
+son centros de ciudades de referencia, no ubicaciones exactas de cada envío.
+La API ofrece inferencia por envío, pero todavía no un histórico ni agregados
+reales para alimentar las vistas operativas.
 
 ## Entrenamiento del modelo (XGBoost) y comparación con LightGBM
 

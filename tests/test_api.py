@@ -145,6 +145,7 @@ def test_inference_endpoints_send_webhook_when_threshold_is_exceeded(
     assert payload["shipment"]["shipping_mode"] == "Standard Class"
     assert payload["prediction"]["delay_risk"] is True
     assert payload["prediction"]["threshold"] == 0.5
+    assert "feature_contributions" not in payload["prediction"]
 
 
 def test_inference_does_not_send_webhook_below_threshold(monkeypatch) -> None:

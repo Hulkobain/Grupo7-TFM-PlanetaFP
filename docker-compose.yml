@@ -27,6 +27,9 @@ services:
       target: dashboard
     environment:
       API_BASE_URL: http://api:8000
+      DASHBOARD_DB_PATH: /persistent/dashboard.sqlite3
+    volumes:
+      - dashboard-data:/persistent
     ports:
       - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
     depends_on:
@@ -43,3 +46,6 @@ services:
       retries: 5
       start_period: 15s
     restart: unless-stopped
+
+volumes:
+  dashboard-data:
