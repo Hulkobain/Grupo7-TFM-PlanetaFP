@@ -1,18 +1,24 @@
 import os
-from datetime import date
+from datetime import date, timedelta
 
 import streamlit as st
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.dashboard.api_client import (
     check_api_health,
     create_demo_shipment_payload,
     predict_shipment,
 )
+from src.db.client import (
+    create_db_engine,
+    fetch_region_coordinates,
+    fetch_regions,
+    fetch_shipments,
+    inspect_database,
+)
 from src.dashboard.filters import (
-    DEMO_SHIPMENTS,
     demo_map_points,
     demo_region_risk,
-    filter_demo_shipments,
     reset_filter_state,
     summarize_demo_shipments,
 )
@@ -27,10 +33,43 @@ st.set_page_config(
     layout="wide",
 )
 
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+
+
+@st.cache_resource
+def get_db_engine(url: str):
+    return create_db_engine(url)
+
+
+db_engine = None
+db_info = None
+db_error = ""
+region_options = ["Todas"]
+coordinates: dict[str, tuple[float, float]] = {}
+
+LOAD_ERROR = "No se pudieron cargar los pedidos. Inténtalo de nuevo más tarde."
+
+if not DATABASE_URL:
+    db_error = LOAD_ERROR
+else:
+    try:
+        db_engine = get_db_engine(DATABASE_URL)
+        db_info = inspect_database(db_engine)
+        if db_info.available:
+            coordinates = fetch_region_coordinates(db_engine)
+            region_options = ["Todas", *fetch_regions(db_engine)]
+    except (SQLAlchemyError, ValueError):
+        db_info = None
+        db_error = LOAD_ERROR
+
+if db_info is not None and db_info.available and db_info.start_date and db_info.end_date:
+    min_date, max_date = db_info.start_date, db_info.end_date
+else:
+    min_date = date.today() - timedelta(days=30)
+    max_date = date.today()
+
 with st.sidebar:
     st.header("Filtros")
-    min_date = min(shipment["order_date"] for shipment in DEMO_SHIPMENTS)
-    max_date = max(shipment["order_date"] for shipment in DEMO_SHIPMENTS)
     selected_dates = st.date_input(
         "Rango de fechas",
         value=(min_date, max_date),
@@ -43,10 +82,6 @@ with st.sidebar:
         RISK_LEVELS,
         key="dashboard_filter_risk",
     )
-    region_options = [
-        "Todas",
-        *sorted({shipment["region"] for shipment in DEMO_SHIPMENTS}),
-    ]
     selected_region = st.selectbox(
         "Región",
         region_options,
@@ -71,36 +106,42 @@ if isinstance(selected_dates, (tuple, list)):
 else:
     start_date = end_date = selected_dates
 
-filtered_shipments = filter_demo_shipments(
-    DEMO_SHIPMENTS,
-    start_date,
-    end_date,
-    selected_risk,
-    selected_region,
-)
+if db_engine is not None and db_info is not None and db_info.available:
+    try:
+        filtered_shipments = fetch_shipments(
+            db_engine,
+            start_date,
+            end_date,
+            selected_risk,
+            selected_region,
+        )
+    except SQLAlchemyError:
+        db_error = LOAD_ERROR
+        filtered_shipments = []
+else:
+    filtered_shipments = []
+
 summary = summarize_demo_shipments(filtered_shipments)
 region_risk = demo_region_risk(filtered_shipments)
-map_points = demo_map_points(filtered_shipments)
+map_points = demo_map_points(filtered_shipments, coordinates)
 
 st.title("Torre de Control")
-st.caption("Smart Supply Chain Risk AI · Monitorización del riesgo logístico")
-st.info(
-    "Los filtros se aplican a los envíos de ejemplo; el dashboard aún no consulta "
-    "un histórico real de la API."
-)
+st.caption("Monitorización del riesgo logístico")
 
 health = check_api_health(API_BASE_URL)
-if health.available:
-    st.success(health.detail)
+if db_error:
+    st.error(db_error)
+elif not health.available:
+    st.warning("El servicio de predicción no está disponible temporalmente.")
 else:
-    st.error(health.detail)
+    st.caption("Servicio operativo")
 
 st.subheader("Resumen ejecutivo")
 kpis = st.columns(4)
 for column, label, value, help_text in zip(
     kpis,
     (
-        "Envíos de ejemplo",
+        "Pedidos monitorizados",
         "En riesgo alto",
         "Probabilidad media",
         "Regiones críticas",
@@ -112,25 +153,13 @@ for column, label, value, help_text in zip(
         f"{summary['critical_regions']}",
     ),
     (
-        "Total de envíos actualmente bajo seguimiento en la torre de control.",
-        "Número de envíos con riesgo alto según el último conjunto de predicciones.",
-        "Probabilidad media estimada de retraso frente a SLA.",
-        "Número de regiones con riesgo acumulado por encima del umbral.",
+        "Pedidos bajo seguimiento.",
+        "Pedidos que requieren atención prioritaria.",
+        "Probabilidad media estimada de retraso.",
+        "Regiones con riesgo elevado acumulado.",
     ),
 ):
     column.metric(label, value, help=help_text)
-
-st.subheader("Estado de la plataforma")
-status_columns = st.columns(3)
-with status_columns[0]:
-    st.markdown("#### API")
-    st.info("Disponibilidad: " + ("OK" if health.available else "Sin datos"))
-with status_columns[1]:
-    st.markdown("#### Modelo ML")
-    st.success("Artefacto cargado en la API (XGBoost).")
-with status_columns[2]:
-    st.markdown("#### Datos")
-    st.info("El formulario usa el contrato /predict de la API.")
 
 st.subheader("Análisis de riesgo")
 map_column, risk_column = st.columns(2)
@@ -140,8 +169,7 @@ with map_column:
     if map_points:
         st.map(map_points)
     else:
-        st.info("No hay envíos de ejemplo para los filtros seleccionados.")
-    st.caption("Ubicaciones orientativas de ejemplo, no geolocalización real.")
+        st.info("No hay envíos para los filtros seleccionados.")
 
 with risk_column:
     st.markdown("#### Riesgo por región")
@@ -149,12 +177,12 @@ with risk_column:
         st.bar_chart(region_risk)
     else:
         st.info("No hay datos para mostrar con los filtros seleccionados.")
-    st.caption("Probabilidad media de los envíos de ejemplo filtrados por región.")
+    st.caption("Probabilidad media de retraso por región.")
 
-st.subheader("Prueba rápida del contrato de predicción")
+st.subheader("Evaluar un envío")
 shipment_payload = create_demo_shipment_payload()
 with st.form("demo_prediction_form"):
-    st.write("Formulario de prueba para el contrato actual de suministro")
+    st.write("Introduce los datos del envío para estimar su riesgo de retraso.")
     order_date = st.date_input("Fecha del pedido", value=date.today())
     shipping_mode = st.selectbox("Modo de envío", ["First Class", "Same Day", "Second Class", "Standard Class"])
     customer_segment = st.selectbox("Segmento", ["Consumer", "Corporate", "Home Office"])
@@ -194,28 +222,28 @@ with st.form("demo_prediction_form"):
         st.markdown(f"### Línea {index + 1}")
         item = {
             "product_category_id": st.number_input(
-                f"Category id {index + 1}",
+                f"Categoría {index + 1}",
                 min_value=1,
                 max_value=100,
                 value=shipment_payload["order_items"][index % len(shipment_payload["order_items"])]["product_category_id"],
                 key=f"category_{index}",
             ),
             "product_price": st.number_input(
-                f"Precio línea {index + 1}",
+                f"Precio {index + 1}",
                 min_value=1.0,
                 max_value=500.0,
                 value=shipment_payload["order_items"][index % len(shipment_payload["order_items"])]["product_price"],
                 key=f"price_{index}",
             ),
             "order_item_quantity": st.number_input(
-                f"Cantidad línea {index + 1}",
+                f"Cantidad {index + 1}",
                 min_value=1,
                 max_value=20,
                 value=shipment_payload["order_items"][index % len(shipment_payload["order_items"])]["order_item_quantity"],
                 key=f"qty_{index}",
             ),
             "order_item_discount": st.number_input(
-                f"Descuento línea {index + 1}",
+                f"Descuento {index + 1}",
                 min_value=0.0,
                 max_value=100.0,
                 value=shipment_payload["order_items"][index % len(shipment_payload["order_items"])]["order_item_discount"],
@@ -235,16 +263,16 @@ with st.form("demo_prediction_form"):
             "order_items": items,
         }
         prediction = predict_shipment(API_BASE_URL, payload)
-        st.subheader("Resultado de la simulación")
+        st.subheader("Resultado estimado")
         if not prediction.available or prediction.data is None:
-            st.error(prediction.detail)
+            st.error("No se pudo obtener la estimación. Inténtalo de nuevo más tarde.")
         else:
             data = prediction.data
             st.metric("Probabilidad de retraso", f"{data['delay_probability']:.2%}")
             risk_label = "Alto" if data.get("delay_risk") else "Bajo"
-            st.info(f"Nivel: {risk_label} · Umbral: {data['threshold']:.2f} · {data['interpretation']}")
+            st.info(f"Nivel: {risk_label} · Estimación preventiva, no confirmación de retraso.")
 
-st.subheader("Envíos recientes")
+st.subheader("Pedidos recientes")
 if filtered_shipments:
     st.table(
         [
@@ -260,7 +288,5 @@ if filtered_shipments:
         ]
     )
 else:
-    st.info("No hay envíos de ejemplo que coincidan con los filtros seleccionados.")
-st.caption(
-    "Los controles de fecha, riesgo y región filtran esta tabla, los indicadores y los gráficos."
-)
+    st.info("No hay pedidos que coincidan con los filtros seleccionados.")
+st.caption("Los filtros se aplican a todas las vistas.")

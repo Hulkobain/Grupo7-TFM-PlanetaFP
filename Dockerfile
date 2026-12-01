@@ -15,8 +15,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY environment/requirements-api.txt .
 RUN pip install --no-cache-dir -r requirements-api.txt
+COPY --chown=app:app src/__init__.py ./src/__init__.py
 COPY --chown=app:app src/api/ ./src/api/
 COPY --chown=app:app src/data/ ./src/data/
+COPY --chown=app:app src/db/ ./src/db/
 RUN mkdir -p src/ml/artifacts && chown -R app:app src/ml
 USER 10001:10001
 EXPOSE 8000
@@ -30,6 +32,7 @@ COPY environment/requirements-dashboard.txt .
 RUN pip install --no-cache-dir -r requirements-dashboard.txt
 COPY --chown=app:app src/__init__.py ./src/__init__.py
 COPY --chown=app:app src/dashboard/ ./src/dashboard/
+COPY --chown=app:app src/db/ ./src/db/
 USER 10001:10001
 EXPOSE 8501
 CMD ["streamlit", "run", "src/dashboard/app.py", "--server.address=0.0.0.0", "--server.port=8501"]
