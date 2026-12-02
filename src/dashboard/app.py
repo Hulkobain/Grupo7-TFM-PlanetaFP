@@ -268,7 +268,10 @@ else:
     min_date, max_date = MIN_ORDER_DATE, MAX_ORDER_DATE
 
 default_end_date = max_date
-default_start_date = max(min_date, default_end_date - timedelta(days=29))
+default_start_date = min_date if source_is_database else max(
+    min_date,
+    default_end_date - timedelta(days=29),
+)
 data_source_label = SOURCE_LABELS["database" if source_is_database else "demo"]
 
 
@@ -301,10 +304,26 @@ def _feature_display_name(feature: str) -> str:
     return feature
 
 
-st.session_state.setdefault(
-    "dashboard_filter_dates",
-    (default_start_date, default_end_date),
-)
+previous_default_start = max(min_date, default_end_date - timedelta(days=29))
+if "dashboard_filter_dates" in st.session_state:
+    previous_dates = st.session_state["dashboard_filter_dates"]
+    if (
+        source_is_database
+        and isinstance(previous_dates, (tuple, list))
+        and len(previous_dates) == 2
+        and previous_dates[0] == previous_default_start
+        and previous_dates[1] == default_end_date
+        and previous_default_start > min_date
+    ):
+        st.session_state["dashboard_filter_dates"] = (
+            default_start_date,
+            default_end_date,
+        )
+else:
+    st.session_state["dashboard_filter_dates"] = (
+        default_start_date,
+        default_end_date,
+    )
 st.session_state.setdefault(MAP_SELECTED_REGION_KEY, None)
 
 with st.sidebar:

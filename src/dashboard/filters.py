@@ -1,4 +1,5 @@
 import csv
+import unicodedata
 from collections import defaultdict
 from collections.abc import Collection, Mapping, MutableMapping, Sequence
 from datetime import date, timedelta
@@ -97,7 +98,7 @@ DEMO_SHIPMENTS: tuple[DemoShipment, ...] = (
         "shipment_id": "ENV-1060",
         "order_date": date(2026, 10, 21),
         "region": "Centro",
-        "risk": "Alto",
+        "risk": "Medio",
         "probability": 0.64,
         "status": "Prioridad",
     },
@@ -297,7 +298,7 @@ DEMO_SHIPMENTS: tuple[DemoShipment, ...] = (
         "shipment_id": "ENV-1085",
         "order_date": date(2026, 11, 11),
         "region": "Europa central",
-        "risk": "Alto",
+        "risk": "Medio",
         "probability": 0.63,
         "status": "Prioridad",
     },
@@ -345,7 +346,7 @@ DEMO_SHIPMENTS: tuple[DemoShipment, ...] = (
         "shipment_id": "ENV-1091",
         "order_date": date(2026, 11, 30),
         "region": "Oceanía",
-        "risk": "Alto",
+        "risk": "Medio",
         "probability": 0.60,
         "status": "En tránsito",
     },
@@ -401,6 +402,15 @@ def reset_filter_state(
     state[SEARCH_FILTER_KEY] = ""
 
 
+def _normalize_search_text(value: str) -> str:
+    decomposed = unicodedata.normalize("NFD", value.casefold())
+    return "".join(
+        character
+        for character in decomposed
+        if not unicodedata.combining(character)
+    )
+
+
 def filter_demo_shipments(
     shipments: Sequence[DemoShipment],
     start_date: date,
@@ -409,7 +419,7 @@ def filter_demo_shipments(
     region: str,
     search_query: str = "",
 ) -> list[DemoShipment]:
-    normalized_query = search_query.strip().casefold()
+    normalized_query = _normalize_search_text(search_query.strip())
     return [
         shipment
         for shipment in shipments
@@ -419,14 +429,16 @@ def filter_demo_shipments(
         and (
             not normalized_query
             or normalized_query
-            in " ".join(
-                (
-                    shipment["shipment_id"],
-                    shipment["region"],
-                    shipment["risk"],
-                    shipment["status"],
+            in _normalize_search_text(
+                " ".join(
+                    (
+                        shipment["shipment_id"],
+                        shipment["region"],
+                        shipment["risk"],
+                        shipment["status"],
+                    )
                 )
-            ).casefold()
+            )
         )
     ]
 
