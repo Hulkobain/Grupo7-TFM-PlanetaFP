@@ -1,6 +1,6 @@
 import csv
 from collections import defaultdict
-from collections.abc import Mapping, MutableMapping, Sequence
+from collections.abc import Collection, Mapping, MutableMapping, Sequence
 from datetime import date, timedelta
 from io import StringIO
 from math import isfinite
@@ -545,7 +545,16 @@ def compare_demo_groups(
 
 def assess_demo_data_quality(
     shipments: Sequence[DemoShipment],
+    known_regions: Collection[str] | None = None,
 ) -> DemoDataQuality:
+    """Resume la calidad del conjunto visible.
+
+    ``known_regions`` permite validar las regiones del histórico de PostgreSQL;
+    por defecto se usan las regiones de referencia de los datos de ejemplo.
+    """
+    region_lookup = (
+        known_regions if known_regions is not None else DEMO_REGION_COORDINATES
+    )
     shipment_ids = [shipment.get("shipment_id", "") for shipment in shipments]
     required_fields = (
         "shipment_id",
@@ -576,7 +585,7 @@ def assess_demo_data_quality(
             for shipment in shipments
         ),
         unknown_regions=sum(
-            shipment.get("region") not in DEMO_REGION_COORDINATES
+            shipment.get("region") not in region_lookup
             for shipment in shipments
         ),
     )
@@ -611,6 +620,9 @@ def demo_operational_report(
     region: str,
     search_query: str,
     alert_details: Mapping[str, tuple[str, str]] | None = None,
+    data_note: str = (
+        "Datos demostrativos; no representan pedidos reales ni histórico real."
+    ),
 ) -> str:
     summary = summarize_demo_shipments(shipments)
     safe_search = (
@@ -619,7 +631,7 @@ def demo_operational_report(
     lines = [
         "# Informe operativo · Torre de control",
         "",
-        "> Datos demostrativos; no representan pedidos reales ni histórico real.",
+        f"> {data_note}",
         "",
         f"- **Periodo:** {start_date:%d/%m/%Y} – {end_date:%d/%m/%Y}",
         f"- **Riesgo:** {risk}",
@@ -678,18 +690,29 @@ def demo_region_risk(shipments: Sequence[DemoShipment]) -> dict[str, float]:
     }
 
 
-def demo_map_points(shipments: Sequence[DemoShipment]) -> list[DemoMapPoint]:
+def demo_map_points(
+    shipments: Sequence[DemoShipment],
+    coordinates: Mapping[str, tuple[float, float]] | None = None,
+) -> list[DemoMapPoint]:
+    """Agrega los pedidos por región y devuelve un punto por región.
+
+    Por defecto usa las coordenadas y ciudades de los datos de ejemplo. El
+    dashboard pasa las coordenadas leídas de PostgreSQL para representar las
+    regiones reales de DataCo; si una región no tiene ciudad de referencia, se
+    usa su propio nombre.
+    """
+    lookup = coordinates if coordinates is not None else DEMO_REGION_COORDINATES
     shipments_by_region: dict[str, list[DemoShipment]] = defaultdict(list)
     for shipment in shipments:
-        if shipment["region"] in DEMO_REGION_COORDINATES:
+        if shipment["region"] in lookup:
             shipments_by_region[shipment["region"]].append(shipment)
 
     return [
         DemoMapPoint(
-            lat=DEMO_REGION_COORDINATES[region][0],
-            lon=DEMO_REGION_COORDINATES[region][1],
+            lat=lookup[region][0],
+            lon=lookup[region][1],
             region=region,
-            city=DEMO_REGION_CITIES[region],
+            city=DEMO_REGION_CITIES.get(region, region),
             shipment_count=len(region_shipments),
             high_risk_count=sum(
                 shipment["risk"] == "Alto" for shipment in region_shipments

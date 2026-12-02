@@ -8,6 +8,7 @@ import altair as alt
 import folium
 import streamlit as st
 from folium.plugins import MarkerCluster
+from sqlalchemy.exc import SQLAlchemyError
 from streamlit_folium import st_folium
 
 from src.dashboard.api_client import (
@@ -16,8 +17,14 @@ from src.dashboard.api_client import (
     create_demo_shipment_payload,
     predict_shipment,
 )
+from src.db.client import (
+    create_db_engine,
+    fetch_region_coordinates,
+    fetch_regions,
+    fetch_shipments,
+    inspect_database,
+)
 from src.dashboard.filters import (
-    DEMO_REGION_COORDINATES,
     DEMO_SHIPMENTS,
     assess_demo_data_quality,
     compare_demo_groups,
@@ -138,6 +145,12 @@ DATABASE_PATH = Path(
         str(Path(__file__).resolve().parents[2] / "data" / "dashboard.sqlite3"),
     )
 ).expanduser()
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+LOAD_ERROR = "No se pudieron cargar los pedidos de la base de datos."
+SOURCE_LABELS = {
+    "database": "Datos de la base de datos",
+    "demo": "Datos de ejemplo",
+}
 
 
 def _normalize_selected_dates(selected_dates: object) -> tuple[date, date]:
@@ -207,12 +220,56 @@ st.set_page_config(
 )
 
 initialize_store(DATABASE_PATH)
-sync_alerts(DEMO_SHIPMENTS, ALERT_THRESHOLD, DATABASE_PATH)
 
 
 @st.cache_data(ttl=15, max_entries=4, show_spinner=False)
 def load_api_health(base_url: str) -> ApiHealth:
     return check_api_health(base_url)
+
+
+@st.cache_resource
+def get_db_engine(url: str):
+    return create_db_engine(url)
+
+
+db_engine = None
+db_info = None
+db_error = ""
+coordinates: dict[str, tuple[float, float]] = {}
+source_is_database = False
+region_options = ["Todas"]
+
+if DATABASE_URL:
+    try:
+        db_engine = get_db_engine(DATABASE_URL)
+        db_info = inspect_database(db_engine)
+        if db_info.available:
+            coordinates = fetch_region_coordinates(db_engine)
+            region_options = ["Todas", *fetch_regions(db_engine)]
+            source_is_database = True
+        else:
+            db_error = db_info.detail or LOAD_ERROR
+    except (SQLAlchemyError, ValueError):
+        db_error = LOAD_ERROR
+
+if not source_is_database:
+    coordinates = {}
+    region_options = [
+        "Todas",
+        *sorted({shipment["region"] for shipment in DEMO_SHIPMENTS}),
+    ]
+
+if source_is_database and db_info is not None and db_info.start_date and db_info.end_date:
+    min_date, max_date = db_info.start_date, db_info.end_date
+elif source_is_database:
+    min_date = date.today() - timedelta(days=30)
+    max_date = date.today()
+else:
+    min_date, max_date = MIN_ORDER_DATE, MAX_ORDER_DATE
+
+default_end_date = max_date
+default_start_date = max(min_date, default_end_date - timedelta(days=29))
+data_source_label = SOURCE_LABELS["database" if source_is_database else "demo"]
 
 
 def _feature_display_name(feature: str) -> str:
@@ -246,7 +303,7 @@ def _feature_display_name(feature: str) -> str:
 
 st.session_state.setdefault(
     "dashboard_filter_dates",
-    (DEFAULT_START_DATE, DEFAULT_END_DATE),
+    (default_start_date, default_end_date),
 )
 st.session_state.setdefault(MAP_SELECTED_REGION_KEY, None)
 
@@ -254,12 +311,14 @@ with st.sidebar:
     st.markdown("### :material/local_shipping: RISK CONTROL")
     st.caption("SMART SUPPLY CHAIN")
     st.subheader("Filtros", icon=":material/filter_list:")
-    st.caption("El resumen utiliza únicamente pedidos de ejemplo.")
+    st.caption(f"Fuente activa: {data_source_label.lower()}.")
+    if db_error:
+        st.warning(db_error, icon=":material/database:")
 
     selected_dates = st.date_input(
         "Rango de fechas",
-        min_value=MIN_ORDER_DATE,
-        max_value=MAX_ORDER_DATE,
+        min_value=min_date,
+        max_value=max_date,
         key="dashboard_filter_dates",
         help="Filtra los indicadores, gráficos y la tabla del resumen.",
     )
@@ -279,10 +338,6 @@ with st.sidebar:
         RISK_LEVELS,
         key="dashboard_filter_risk",
     )
-    region_options = [
-        "Todas",
-        *sorted({shipment["region"] for shipment in DEMO_SHIPMENTS}),
-    ]
     selected_region = st.selectbox(
         "Región",
         region_options,
@@ -293,7 +348,7 @@ with st.sidebar:
         icon=":material/filter_alt_off:",
         width="stretch",
         on_click=reset_filter_state,
-        args=(st.session_state, DEFAULT_START_DATE, DEFAULT_END_DATE),
+        args=(st.session_state, default_start_date, default_end_date),
     )
     with st.expander("Vistas guardadas", icon=":material/bookmarks:"):
         saved_presets = list_filter_presets(DATABASE_PATH)
@@ -354,16 +409,42 @@ with st.sidebar:
                 st.success("Vista guardada en este equipo.")
     st.caption("Las simulaciones no se ven afectadas por estos filtros.")
 
-filtered_shipments = filter_demo_shipments(
-    DEMO_SHIPMENTS,
-    start_date,
-    end_date,
-    selected_risk,
-    selected_region,
-    search_query,
-)
+if source_is_database:
+    try:
+        filtered_shipments = fetch_shipments(
+            db_engine,
+            start_date,
+            end_date,
+            selected_risk,
+            selected_region,
+        )
+        if search_query.strip():
+            filtered_shipments = filter_demo_shipments(
+                filtered_shipments,
+                start_date,
+                end_date,
+                "Todos",
+                "Todas",
+                search_query,
+            )
+    except SQLAlchemyError:
+        db_error = LOAD_ERROR
+        filtered_shipments = []
+else:
+    filtered_shipments = filter_demo_shipments(
+        DEMO_SHIPMENTS,
+        start_date,
+        end_date,
+        selected_risk,
+        selected_region,
+        search_query,
+    )
+
 summary = summarize_demo_shipments(filtered_shipments)
-data_quality = assess_demo_data_quality(DEMO_SHIPMENTS)
+data_quality = assess_demo_data_quality(
+    filtered_shipments if source_is_database else DEMO_SHIPMENTS,
+    known_regions=set(coordinates) if source_is_database else None,
+)
 region_risk = demo_region_risk(filtered_shipments)
 daily_risk = summarize_daily_risk(filtered_shipments)
 recent_shipments = sorted(
@@ -389,6 +470,7 @@ alert_shipments = sorted(
     key=lambda shipment: shipment["probability"],
     reverse=True,
 )
+sync_alerts(alert_shipments, ALERT_THRESHOLD, DATABASE_PATH)
 alert_records = get_alert_records(
     [shipment["shipment_id"] for shipment in alert_shipments],
     DATABASE_PATH,
@@ -516,8 +598,8 @@ control_tab, alert_tab, analysis_tab, prediction_tab = st.tabs(
 
 with control_tab:
     st.badge(
-        "Datos de ejemplo · no es un panel en tiempo real",
-        icon=":material/science:",
+        f"{data_source_label} · no es un panel en tiempo real",
+        icon=":material/database:" if source_is_database else ":material/science:",
         color="blue",
     )
     st.caption(
@@ -529,13 +611,13 @@ with control_tab:
         st.metric(
             "Pedidos analizados",
             f"{summary['shipments']}",
-            help="Pedidos de ejemplo que coinciden con los filtros.",
+            help="Pedidos que coinciden con los filtros.",
             border=True,
         )
         st.metric(
             "Riesgo alto",
             f"{summary['high_risk']}",
-            help="Pedidos de ejemplo que requieren revisión prioritaria.",
+            help="Pedidos que requieren revisión prioritaria.",
             border=True,
         )
         st.metric(
@@ -585,7 +667,7 @@ with control_tab:
             st.success("Ningún pedido supera el umbral del 60%.")
         else:
             st.caption("No hay señales para los filtros seleccionados.")
-        st.caption("Umbral preventivo aplicado a los pedidos de ejemplo.")
+        st.caption("Umbral preventivo aplicado a los pedidos visibles.")
 
     with focus_column.container(border=True):
         st.caption("PEDIDO CON MAYOR PROBABILIDAD")
@@ -597,7 +679,7 @@ with control_tab:
             st.metric(
                 "Probabilidad estimada de retraso",
                 f"{top_risk_shipment['probability']:.0%}",
-                help="Estimación del registro de muestra; no indica un retraso confirmado.",
+                help="Estimación del registro; no indica un retraso confirmado.",
                 border=True,
             )
             st.progress(
@@ -619,14 +701,14 @@ with control_tab:
                     f"{top_risk_shipment['status']}"
                 )
             st.caption(
-                "Caso de ejemplo que ocupa el primer lugar entre los pedidos filtrados."
+                "Pedido que ocupa el primer lugar entre los registros filtrados."
             )
         else:
             st.info("Ajusta los filtros para destacar un pedido.")
 
     with ranking_column.container(border=True):
         st.subheader("Riesgo por pedido", icon=":material/psychology:")
-        st.caption("Registros de muestra ordenados por probabilidad.")
+        st.caption("Registros visibles ordenados por probabilidad.")
         if ranked_shipments:
             for shipment in ranked_shipments:
                 st.markdown(
@@ -639,8 +721,8 @@ with control_tab:
 
 with alert_tab:
     st.badge(
-        "Alertas de muestra · umbral preventivo 60%",
-        icon=":material/science:",
+        f"Alertas · umbral preventivo 60% · {data_source_label.lower()}",
+        icon=":material/notifications_active:",
         color="blue",
     )
     st.subheader("Gestión de alertas", icon=":material/notifications_active:")
@@ -760,8 +842,8 @@ with alert_tab:
                     for suggestion in suggested_demo_actions(shipment):
                         st.markdown(f"- {suggestion}")
                     st.caption(
-                        "Sugerencia orientativa basada en reglas y datos de muestra; "
-                        "no ejecuta acciones automáticamente."
+                        "Sugerencia orientativa basada en reglas y en los datos "
+                        "del pedido; no ejecuta acciones automáticamente."
                     )
 
                 if alert_record.status == "Resuelta":
@@ -809,9 +891,14 @@ with alert_tab:
                         st.caption("Aún no hay cambios registrados.")
 
 with analysis_tab:
-    st.badge("Datos de ejemplo", icon=":material/science:", color="blue")
+    st.badge(
+        data_source_label,
+        icon=":material/database:" if source_is_database else ":material/science:",
+        color="blue",
+    )
     st.caption(
-        "Los indicadores y gráficos no representan pedidos reales ni un histórico de la API."
+        "Los indicadores y gráficos resumen los pedidos de la fuente activa; "
+        "no se actualizan en tiempo real."
     )
     search_summary = f" · Búsqueda: {search_query}" if search_query else ""
     st.caption(
@@ -843,11 +930,18 @@ with analysis_tab:
             icon=":material/warning:",
             color="orange",
         )
-        st.caption(
-            "La frescura de fuentes reales no está disponible: el dashboard usa "
-            "datos estáticos de ejemplo. La fecha del pedido no representa la "
-            "fecha de ingestión o de actualización."
-        )
+        if source_is_database:
+            st.caption(
+                "Los datos se consultan a la base de datos al cargar la vista. "
+                "La fecha del pedido no representa la fecha de ingestión o de "
+                "actualización."
+            )
+        else:
+            st.caption(
+                "La frescura de fuentes reales no está disponible: el dashboard usa "
+                "datos estáticos de ejemplo. La fecha del pedido no representa la "
+                "fecha de ingestión o de actualización."
+            )
 
     st.subheader("Comparación con el periodo anterior", icon=":material/compare_arrows:")
     previous_start_date, previous_end_date = previous_period_range(
@@ -856,8 +950,8 @@ with analysis_tab:
     )
     st.caption(
         f"Periodo anterior: {previous_start_date:%d/%m/%Y} – "
-        f"{previous_end_date:%d/%m/%Y}. Comparación ilustrativa entre pedidos "
-        "de ejemplo; no es histórico real."
+        f"{previous_end_date:%d/%m/%Y}. Comparación entre los registros de la "
+        "fuente activa."
     )
     if search_query:
         st.info(
@@ -865,20 +959,33 @@ with analysis_tab:
             "La búsqueda de un ID no tiene equivalente en el periodo anterior."
         )
     else:
-        current_period_shipments = filter_demo_shipments(
-            DEMO_SHIPMENTS,
-            start_date,
-            end_date,
-            selected_risk,
-            selected_region,
-        )
-        previous_period_shipments = filter_demo_shipments(
-            DEMO_SHIPMENTS,
-            previous_start_date,
-            previous_end_date,
-            selected_risk,
-            selected_region,
-        )
+        if source_is_database:
+            current_period_shipments = filtered_shipments
+            try:
+                previous_period_shipments = fetch_shipments(
+                    db_engine,
+                    previous_start_date,
+                    previous_end_date,
+                    selected_risk,
+                    selected_region,
+                )
+            except SQLAlchemyError:
+                previous_period_shipments = []
+        else:
+            current_period_shipments = filter_demo_shipments(
+                DEMO_SHIPMENTS,
+                start_date,
+                end_date,
+                selected_risk,
+                selected_region,
+            )
+            previous_period_shipments = filter_demo_shipments(
+                DEMO_SHIPMENTS,
+                previous_start_date,
+                previous_end_date,
+                selected_risk,
+                selected_region,
+            )
         if current_period_shipments and previous_period_shipments:
             current_period_summary = summarize_demo_shipments(
                 current_period_shipments
@@ -959,7 +1066,7 @@ with analysis_tab:
                 },
                 hide_index=True,
                 width="stretch",
-                alt=f"Comparación demostrativa de pedidos por {group_label.lower()}.",
+                alt=f"Comparación de pedidos por {group_label.lower()}.",
             )
             st.caption(
                 "Las categorías sin registros en uno de los periodos muestran cero "
@@ -967,8 +1074,8 @@ with analysis_tab:
             )
         else:
             st.info(
-                "No hay pedidos de ejemplo en ambos periodos para los filtros "
-                "seleccionados; no se muestra una variación."
+                "No hay pedidos en ambos periodos para los filtros seleccionados; "
+                "no se muestra una variación."
             )
 
     st.subheader("Actividad y riesgo", icon=":material/analytics:")
@@ -1027,11 +1134,11 @@ with analysis_tab:
             st.altair_chart(
                 trend_chart,
                 width="stretch",
-                alt="Probabilidad media diaria de retraso en los pedidos de ejemplo.",
+                alt="Probabilidad media diaria de retraso de los pedidos visibles.",
             )
         else:
             st.info("No hay datos para mostrar con los filtros seleccionados.")
-        st.caption("Cada punto resume los pedidos de ejemplo de esa fecha.")
+        st.caption("Cada punto resume los pedidos visibles de esa fecha.")
 
     with region_column.container(border=True):
         st.markdown("**Probabilidad media por región**")
@@ -1082,25 +1189,28 @@ with analysis_tab:
     st.subheader("Mapa de pedidos", icon=":material/map:")
     with st.container(border=True):
         map_shipments = filtered_shipments
-        map_points = demo_map_points(map_shipments)
+        map_points = demo_map_points(
+            map_shipments,
+            coordinates if source_is_database else None,
+        )
         if map_points:
-            visible_regions = {point["region"] for point in map_points}
+            region_points = {point["region"]: point for point in map_points}
+            visible_regions = set(region_points)
             selected_map_region = st.session_state[MAP_SELECTED_REGION_KEY]
-            if selected_region != "Todas":
+            if selected_region in visible_regions:
                 selected_map_region = selected_region
             elif selected_map_region not in visible_regions:
                 selected_map_region = None
                 st.session_state[MAP_SELECTED_REGION_KEY] = None
 
             if selected_map_region:
-                latitude, longitude = DEMO_REGION_COORDINATES[selected_map_region]
+                selected_point = region_points[selected_map_region]
+                latitude, longitude = selected_point["lat"], selected_point["lon"]
                 zoom = 5
                 focus_label = selected_map_region
             else:
                 latitude, longitude, zoom = 20, 0, 2
                 focus_label = "todas las regiones"
-
-            region_points = {point["region"]: point for point in map_points}
             folium_map = folium.Map(
                 location=(latitude, longitude),
                 zoom_start=zoom,
@@ -1239,7 +1349,7 @@ with analysis_tab:
                     },
                     hide_index=True,
                     width="stretch",
-                    alt=f"Pedidos de ejemplo de la región {detail_region}.",
+                    alt=f"Pedidos de la región {detail_region}.",
                 )
                 st.button(
                     "Filtrar la tabla por esta región",
@@ -1290,7 +1400,7 @@ with analysis_tab:
             st.caption(
                 "No hay pedidos de riesgo alto que necesiten atención con estos filtros."
             )
-        st.caption("Ordenados de mayor a menor probabilidad. Son datos de muestra.")
+        st.caption("Ordenados de mayor a menor probabilidad.")
 
     with st.container(border=True):
         st.subheader("Envíos recientes", icon=":material/local_shipping:")
@@ -1327,8 +1437,19 @@ with analysis_tab:
                             shipment_id: (record.status, record.assignee)
                             for shipment_id, record in alert_records.items()
                         },
+                        data_note=(
+                            "Datos consultados en la base de datos; no se "
+                            "actualizan en tiempo real."
+                            if source_is_database
+                            else "Datos demostrativos; no representan pedidos "
+                            "reales ni histórico real."
+                        ),
                     ),
-                    file_name="informe_operativo_demo.md",
+                    file_name=(
+                        "informe_operativo.md"
+                        if source_is_database
+                        else "informe_operativo_demo.md"
+                    ),
                     mime="text/markdown",
                     icon=":material/description:",
                     on_click="ignore",
@@ -1360,7 +1481,7 @@ with analysis_tab:
                 },
                 hide_index=True,
                 width="stretch",
-                alt="Envíos de ejemplo que coinciden con los filtros seleccionados.",
+                alt="Envíos que coinciden con los filtros seleccionados.",
             )
         else:
             st.button(
@@ -1368,7 +1489,7 @@ with analysis_tab:
                 icon=":material/filter_alt_off:",
                 key="empty_state_reset_filters",
                 on_click=reset_filter_state,
-                args=(st.session_state, DEFAULT_START_DATE, DEFAULT_END_DATE),
+                args=(st.session_state, default_start_date, default_end_date),
             )
 
 with prediction_tab:

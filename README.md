@@ -63,14 +63,22 @@ Copy-Item .env.example .env
 
 Qué hace Compose:
 
+- Levanta tres servicios: `db` (PostgreSQL 16), `api` (FastAPI) y `dashboard`
+  (Streamlit).
 - Construye dos objetivos independientes del `Dockerfile` (`api` y `dashboard`)
   sobre `python:3.10-slim`.
-- Monta `src/ml/artifacts/` en solo lectura dentro de la API, de modo que el
-  artefacto versionado queda disponible en `/app/src/ml/artifacts`.
-- Espera a que la API supere su *healthcheck* antes de iniciar el dashboard.
+- Inicializa PostgreSQL con `docker/db/init/` y monta `src/ml/artifacts/` en
+  solo lectura dentro de la API, de modo que el artefacto versionado queda
+  disponible en `/app/src/ml/artifacts`.
+- Espera a que la API y la base de datos superen sus *healthchecks* antes de
+  iniciar el dashboard.
 - Conecta el dashboard con la API mediante la red interna de Compose
-  (`http://api:8000`).
+  (`http://api:8000`) y con PostgreSQL mediante `DATABASE_URL`.
 - No copia `data/` ni `tests/` dentro de las imágenes.
+
+Antes del primer arranque, sustituye `POSTGRES_PASSWORD` en `.env` por un valor
+propio: Compose exige `POSTGRES_DB`, `POSTGRES_USER` y `POSTGRES_PASSWORD` y no
+tiene valores por defecto versionados.
 
 Servicios disponibles:
 
@@ -156,6 +164,11 @@ exportarlas en la terminal.
 | `API_PORT` | `8000` | Docker Compose | Puerto del host publicado para la API. |
 | `DASHBOARD_PORT` | `8501` | Docker Compose | Puerto del host publicado para el dashboard. |
 | `MODEL_ARTIFACT_HOST_DIR` | `./src/ml/artifacts` | Docker Compose | Directorio del host que se monta en la API en solo lectura. |
+| `POSTGRES_DB` | — | PostgreSQL | Nombre de la base de datos; obligatorio en `.env` para Compose. |
+| `POSTGRES_USER` | — | PostgreSQL | Usuario de la base de datos; obligatorio en `.env` para Compose. |
+| `POSTGRES_PASSWORD` | — | PostgreSQL | Contraseña de la base de datos; obligatorio en `.env` para Compose. |
+| `DATABASE_URL` | Vacío | API y dashboard | URL de PostgreSQL. Compose la construye con el host `db`; fuera de Docker debe apuntar al host donde escuche PostgreSQL. Sin ella, `/ingest` no persiste y el dashboard usa los datos de ejemplo. |
+| `DASHBOARD_DB_PATH` | `data/dashboard.sqlite3` | Dashboard | Ruta del SQLite local para alertas y vistas guardadas. En Compose se fija a `/persistent/dashboard.sqlite3`. |
 
 ### Verificación rápida
 
@@ -376,6 +389,9 @@ Grupo7-TFM-PlanetaFP/
 ├── data/
 │   ├── raw/                       # CSV de Kaggle (ignorado por git)
 │   └── cleaned/                   # Parquet generado (ignorado por git)
+├── docker/
+│   └── db/
+│       └── init/                  # esquema y semilla SQL de PostgreSQL
 ├── docs/
 │   ├── ACUERDO_DE_TRABAJO.md
 │   ├── Fase0_Presentacion_alineacion_viabilidad_Grupo7.pdf
@@ -387,6 +403,8 @@ Grupo7-TFM-PlanetaFP/
 │   ├── requirements-api.txt
 │   ├── requirements-dashboard.txt
 │   └── requirements-ml.txt
+├── scripts/
+│   └── generate_db_seed.py        # genera el SQL de semilla desde el CSV local
 ├── src/
 │   ├── __init__.py
 │   ├── api/
@@ -398,11 +416,15 @@ Grupo7-TFM-PlanetaFP/
 │   ├── dashboard/
 │   │   ├── api_client.py
 │   │   ├── app.py
-│   │   └── filters.py
+│   │   ├── filters.py
+│   │   └── storage.py             # alertas y vistas guardadas (SQLite local)
 │   ├── data/
 │   │   ├── __init__.py
 │   │   ├── clean.py
 │   │   └── download.py
+│   ├── db/
+│   │   ├── __init__.py
+│   │   └── client.py              # acceso SQL compartido API/dashboard
 │   └── ml/
 │       ├── __init__.py
 │       ├── artifacts/
@@ -416,15 +438,20 @@ Grupo7-TFM-PlanetaFP/
 │       ├── pipeline.py
 │       └── train.py
 └── tests/
+    ├── db_support.py
     ├── test_api.py
     ├── test_committed_artifact.py
     ├── test_compare.py
     ├── test_dashboard_api.py
+    ├── test_dashboard_app.py
+    ├── test_dashboard_db.py
     ├── test_dashboard_filters.py
+    ├── test_dashboard_storage.py
     ├── test_data_cleaning.py
     ├── test_data_download.py
     ├── test_evaluate.py
     ├── test_inference.py
+    ├── test_ingest_persistence.py
     ├── test_pipeline.py
     └── test_webhooks.py
 ```
@@ -439,10 +466,14 @@ El repositorio se organiza así:
 - `docs/`: entregables y documentación.
 - `data/`: datos del proyecto, separados en `raw/` (crudos) y `cleaned/`
   (limpios, generados); ambos directorios se ignoran por git.
+- `docker/db/init/`: esquema y semilla SQL que inicializan PostgreSQL.
 - `environment/`: configuración para reproducir el entorno.
+- `scripts/`: utilidades de soporte, como la generación del SQL de semilla.
 - `src/api/`: API FastAPI, esquemas Pydantic, inferencia y webhooks.
-- `src/dashboard/`: dashboard Streamlit, cliente HTTP y filtros.
+- `src/dashboard/`: dashboard Streamlit, cliente HTTP, filtros y almacenamiento
+  local de alertas y vistas guardadas.
 - `src/data/`: descarga y limpieza del dataset.
+- `src/db/`: acceso SQL compartido por la API y el dashboard.
 - `src/ml/`: entrenamiento, evaluación, comparación y artefactos del modelo.
 - `tests/`: pruebas automatizadas.
 
@@ -464,12 +495,23 @@ La aplicación se divide en tres capas:
 | Endpoint | Método | Descripción |
 | --- | --- | --- |
 | `/health` | `GET` | Comprueba que el servicio está vivo. No requiere el modelo. |
-| `/ingest` | `POST` | Valida un envío, ejecuta la misma transformación de *features* que el modelo y devuelve el envío validado junto con la predicción. No persiste registros. |
+| `/ingest` | `POST` | Valida un envío, ejecuta la misma transformación de *features* que el modelo, guarda el pedido en la base de datos y devuelve el envío junto con la predicción y el `shipment_id` asignado. |
 | `/predict` | `POST` | Valida el mismo contrato y devuelve la predicción del modelo. No persiste registros. |
 
 Ambos endpoints de inferencia responden `503 Service Unavailable` si el
 artefacto no está configurado; no generan predicciones simuladas. Un payload
 inválido responde `422` antes de comprobar la disponibilidad del modelo.
+
+`POST /ingest` guarda el pedido y sus líneas en la base de datos; la respuesta
+incluye `shipment_id`, el identificador asignado al registro. `POST /predict`
+valida el mismo contrato y devuelve solo la predicción, sin escribir nada.
+
+El histórico de pedidos está en PostgreSQL y el dashboard lo consulta
+directamente. Los pedidos enviados a `/ingest` se añaden a ese histórico y
+aparecen en el panel con `source = 'ingest'` y estado `Estimado` (es una
+previsión, no un resultado de entrega confirmado). Si `DATABASE_URL` no está
+configurada, `/ingest` sigue respondiendo pero `shipment_id` es `null` y no se
+guarda nada; en Compose la variable siempre está disponible.
 
 La respuesta indica `delay_risk` como aviso preventivo cuando la probabilidad
 alcanza el umbral configurado (0.5 en el artefacto de referencia); no confirma
@@ -551,18 +593,122 @@ pasan al contenedor de la API. En local, expórtalas en la terminal.
 
 ## Dashboard
 
-El dashboard comprueba la disponibilidad de la API y muestra:
+El dashboard comprueba la disponibilidad de la API y, cuando `DATABASE_URL`
+está configurada, consulta el histórico de PostgreSQL. Si la base de datos no
+está disponible, usa los datos de ejemplo para poder arrancar en local y en las
+pruebas.
 
-- Filtros laterales por rango de fechas, nivel de riesgo y región.
-- Indicadores operativos, mapa y gráfico de riesgo por región sobre un conjunto
-  de envíos de ejemplo.
+- Filtros laterales por rango de fechas, nivel de riesgo, región y búsqueda por
+  identificador o estado.
+- Indicadores operativos, mapa, gráfico de riesgo por región y comparación entre
+  periodos.
+- Gestión de alertas preventivas (asignación, notas y transiciones) y vistas de
+  filtros guardadas, persistidas en un SQLite local.
 - Un formulario de simulación que envía un pedido real a `/predict` y muestra
   la probabilidad, el umbral y el nivel de riesgo devueltos por la API.
-- Una tabla de envíos recientes de ejemplo, afectada por los filtros.
+- Una tabla de envíos recientes afectada por los filtros, con exportación a CSV
+  e informe operativo en Markdown.
 
-El dashboard todavía no consulta un histórico real ni agregados de la API; los
-indicadores, el mapa, el gráfico y la tabla usan datos de demostración. El
-formulario sí ejecuta inferencia real contra la API.
+La documentación interactiva de la API está disponible en
+`http://127.0.0.1:8000/docs`. Para ejecutar el panel en local, instala
+`environment/requirements-dashboard.txt` y usa
+`streamlit run src/dashboard/app.py`. Las consultas del dashboard se prueban con
+SQLite en memoria (`tests/test_dashboard_db.py`), así que no hace falta levantar
+PostgreSQL para pasar la suite.
+
+El formulario de simulación ejecuta inferencia real contra la API. Las alertas y
+vistas guardadas no se sincronizan entre usuarios: viven en el SQLite local
+indicado por `DASHBOARD_DB_PATH`.
+Docker Compose levanta tres servicios: `api` (FastAPI), `dashboard` (Streamlit) y
+`db` (PostgreSQL 16). El panel comprueba la API y consulta el histórico de
+pedidos directamente en PostgreSQL mediante la red interna de Compose; los datos
+crudos y las pruebas se excluyen del contexto de construcción.
+
+Antes del primer arranque, copia la plantilla y sustituye la contraseña de
+ejemplo por un valor propio. El `.env` real está gitignored; no se sube al repo.
+
+```powershell
+Copy-Item .env.example .env   # ajusta POSTGRES_PASSWORD
+docker compose up --build
+```
+
+La API queda disponible en `http://localhost:8000` y el dashboard en
+`http://localhost:8501`. PostgreSQL **no publica puerto en el host**: se accede
+por la red interna de Compose o con `docker compose exec db psql ...`. Compose
+exige `POSTGRES_DB`, `POSTGRES_USER` y `POSTGRES_PASSWORD` en `.env` (sin valores
+por defecto versionados) y espera a que `api` y `db` superen sus *healthchecks*
+antes de iniciar el panel. Los puertos del host se cambian con `API_PORT` y
+`DASHBOARD_PORT`.
+
+El Dockerfile define objetivos de construcción independientes (`api` y
+`dashboard`) sobre `python:3.10-slim`. Ambos comparten `src/db/client.py` e
+instalan SQLAlchemy y psycopg: la API escribe los pedidos que llegan a `/ingest`
+y el dashboard solo lee. `/predict` no accede a la base de datos.
+
+#### Base de datos de ejemplo
+
+La base de datos se inicializa con `docker/db/init/01_schema.sql` y
+`docker/db/init/02_sample_orders.sql`, que se montan en
+`/docker-entrypoint-initdb.d`. Los scripts solo se ejecutan **cuando el volumen
+`pgdata` está vacío**; los datos sobreviven a `docker compose down`, pero no a
+`docker compose down -v`.
+
+La semilla contiene **24 pedidos reales de DataCo** (73 líneas) elegidos de forma
+determinista y estratificados por `Late_delivery_risk`. Solo incluye el contrato
+de `/predict`, `Order Id`/`Order Item Id` y la etiqueta histórica: no hay nombres,
+correos, identificadores de cliente ni direcciones. La probabilidad de retraso se
+calculó offline con el modelo versionado; `risk_level` aplica los cubos visuales
+del dashboard (`Alto ≥ 0,65`, `Medio ≥ 0,4`), distintos del umbral del modelo
+(`0,5`). La tabla `regions` guarda coordenadas orientativas por región de DataCo
+para el mapa.
+
+Para regenerar el SQL de semilla desde el CSV local (gitignored):
+
+```bash
+.venv/bin/python -m scripts.generate_db_seed
+```
+
+Variables relacionadas:
+
+- `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`: obligatorias en `.env`;
+  `.env.example` solo contiene un marcador de posición y Compose no tiene
+  *defaults* para ellas.
+- `DATABASE_URL`: la usan tanto la API como Streamlit cuando se ejecutan fuera
+  de Docker. Compose la construye a partir de las variables anteriores usando el
+  host `db`.
+- No hay puerto de BD publicado por defecto. Para usar un cliente gráfico,
+  descomenta temporalmente el bloque `ports` del servicio `db` en
+  `docker-compose.yml` y apunta el cliente a `localhost:5432`.
+
+Consultas útiles (ajusta usuario y base de datos si cambiaste los valores):
+
+```bash
+docker compose exec db psql -U app -d supplychain -c "SELECT COUNT(*) FROM shipments;"
+docker compose exec db psql -U app -d supplychain -c \
+  "SELECT shipment_id, order_date, source, risk_level, status FROM shipments WHERE source = 'ingest';"
+docker compose logs -f db
+docker compose down -v   # borra el volumen y vuelve a cargar la semilla
+```
+
+Para comprobar que un pedido se registra de extremo a extremo:
+
+```bash
+curl -sS -X POST http://localhost:8000/ingest \
+  -H 'Content-Type: application/json' \
+  -d '{"order_date":"2026-10-16T10:30:00Z","shipping_mode":"Standard Class","customer_segment":"Consumer","market":"Europe","order_region":"Western Europe","order_items":[{"product_category_id":12,"product_price":49.99,"order_item_quantity":2,"order_item_discount":5.0}]}'
+```
+
+El dashboard muestra el número de pedidos y el rango de fechas leídos de
+PostgreSQL, aplica los filtros en SQL y muestra un estado vacío explícito si la
+conexión falla. Los pedidos registrados por `/ingest` aparecen junto a la semilla
+en cuanto se actualiza la vista. Las coordenadas del mapa vienen de la tabla
+`regions`, no del código. Si `DATABASE_URL` no está disponible, el panel usa los
+datos de ejemplo como respaldo.
+
+Las alertas y las vistas de filtros guardadas se persisten en el SQLite local
+indicado por `DASHBOARD_DB_PATH` (en Compose, `/persistent/dashboard.sqlite3`).
+Ese almacenamiento es independiente de PostgreSQL y no se sincroniza entre
+usuarios.
 
 ## Flujo de trabajo
 
