@@ -1,5 +1,6 @@
 from datetime import date
 
+from src.db.client import risk_level_from_probability
 from src.dashboard.filters import (
     DEMO_SHIPMENTS,
     assess_demo_data_quality,
@@ -49,7 +50,15 @@ def test_added_demo_shipments_are_filterable_by_date_risk_and_region() -> None:
     assert [shipment["shipment_id"] for shipment in result] == ["ENV-1063"]
 
 
-def test_search_matches_shipment_id_and_status_without_case_sensitivity() -> None:
+def test_demo_risk_levels_match_probability_cutoffs() -> None:
+    assert all(
+        shipment["risk"]
+        == risk_level_from_probability(shipment["probability"])
+        for shipment in DEMO_SHIPMENTS
+    )
+
+
+def test_search_matches_without_case_or_accent_sensitivity() -> None:
     by_id = filter_demo_shipments(
         DEMO_SHIPMENTS,
         date(2026, 10, 1),
@@ -66,6 +75,22 @@ def test_search_matches_shipment_id_and_status_without_case_sensitivity() -> Non
         "Todas",
         "TRÁNSITO",
     )
+    by_status_without_accent = filter_demo_shipments(
+        DEMO_SHIPMENTS,
+        date(2026, 10, 1),
+        date(2026, 10, 31),
+        "Todos",
+        "Todas",
+        "transito",
+    )
+    by_region_without_accent = filter_demo_shipments(
+        DEMO_SHIPMENTS,
+        date(2026, 10, 1),
+        date(2026, 11, 30),
+        "Todos",
+        "Todas",
+        "america",
+    )
 
     assert [shipment["shipment_id"] for shipment in by_id] == ["ENV-1063"]
     assert {shipment["shipment_id"] for shipment in by_status} == {
@@ -73,6 +98,16 @@ def test_search_matches_shipment_id_and_status_without_case_sensitivity() -> Non
         "ENV-1067",
         "ENV-1079",
     }
+    assert {
+        shipment["shipment_id"] for shipment in by_status_without_accent
+    } == {
+        "ENV-1062",
+        "ENV-1067",
+        "ENV-1079",
+    }
+    assert {
+        shipment["shipment_id"] for shipment in by_region_without_accent
+    } == {"ENV-1080", "ENV-1082"}
 
 
 def test_daily_risk_groups_probabilities_by_order_date() -> None:
