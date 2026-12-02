@@ -26,19 +26,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.inference_service = load_inference_service()
 
     database_url = os.getenv("DATABASE_URL", "").strip()
-    if database_url:
-        try:
-            app.state.db_engine = create_db_engine(database_url)
-        except ValueError:
-            logger.warning("DATABASE_URL no válida; /ingest no registrará pedidos")
-            app.state.db_engine = None
-    else:
-        app.state.db_engine = None
-        logger.warning("DATABASE_URL no configurada; /ingest no registrará pedidos")
-
-    async with create_webhook_client() as webhook_client:
-        app.state.webhook_client = webhook_client
-        yield
+    if not database_url:
+        raise ValueError("DATABASE_URL debe apuntar a PostgreSQL.")
+    app.state.db_engine = create_db_engine(database_url)
+    try:
+        async with create_webhook_client() as webhook_client:
+            app.state.webhook_client = webhook_client
+            yield
+    finally:
+        app.state.db_engine.dispose()
 
 
 app = FastAPI(
@@ -99,21 +95,18 @@ async def ingest_shipment(
 ) -> JSONResponse:
     prediction = await _predict(shipment, request)
 
-    shipment_id = None
-    db_engine = getattr(request.app.state, "db_engine", None)
-    if db_engine is not None:
-        try:
-            shipment_id = record_shipment(
-                db_engine,
-                shipment.model_dump(mode="json"),
-                prediction.model_dump(mode="json"),
-            )
-        except SQLAlchemyError:
-            logger.exception("No se pudo registrar el pedido recibido")
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="No se pudo registrar el pedido.",
-            )
+    try:
+        shipment_id = record_shipment(
+            request.app.state.db_engine,
+            shipment.model_dump(mode="json"),
+            prediction.model_dump(mode="json"),
+        )
+    except SQLAlchemyError:
+        logger.exception("No se pudo registrar el pedido recibido")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No se pudo registrar el pedido.",
+        )
 
     response = IngestResponse(
         status="processed",
@@ -121,10 +114,7 @@ async def ingest_shipment(
         prediction=prediction,
         shipment_id=shipment_id,
     )
-    payload = response.model_dump(mode="json", exclude_none=True)
-    # El contrato mantiene ``shipment_id`` aunque no haya base de datos.
-    payload["shipment_id"] = shipment_id
-    return JSONResponse(content=payload)
+    return JSONResponse(content=response.model_dump(mode="json", exclude_none=True))
 
 
 @app.post(

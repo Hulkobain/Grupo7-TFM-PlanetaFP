@@ -96,7 +96,11 @@ def test_inference_transforms_shipment_and_applies_model_threshold() -> None:
     assert model.features.loc[0, "category_24_items"] == 1
 
 
-def test_api_predicts_with_native_xgboost_artifact(tmp_path, monkeypatch) -> None:
+def test_api_predicts_with_native_xgboost_artifact(
+    tmp_path,
+    monkeypatch,
+    postgres_engine,
+) -> None:
     feature_names = [
         *ORDER_LEVEL_FEATURES,
         "category_12_items",
@@ -133,6 +137,10 @@ def test_api_predicts_with_native_xgboost_artifact(tmp_path, monkeypatch) -> Non
     )
 
     monkeypatch.setenv("MODEL_ARTIFACT_DIR", str(tmp_path))
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        postgres_engine.url.render_as_string(hide_password=False),
+    )
 
     with TestClient(app) as client:
         response = client.post("/predict", json=SHIPMENT)

@@ -1,8 +1,4 @@
-"""Acceso compartido a la base de datos de pedidos.
-
-El dashboard solo lee; la API escribe en ``/ingest``. Las consultas son SQL
-genérico (SQLAlchemy Core) para poder probarlas con SQLite en memoria.
-"""
+"""Acceso compartido a PostgreSQL para los pedidos."""
 
 from __future__ import annotations
 
@@ -15,7 +11,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 HIGH_RISK_CUTOFF = 0.65
@@ -74,14 +70,17 @@ class DatabaseInfo:
 
 
 def create_db_engine(database_url: str) -> Engine:
-    """Crea el engine a partir de una URL SQLAlchemy (psycopg en Compose)."""
+    """Crea un engine PostgreSQL a partir de una URL SQLAlchemy."""
     if not database_url.strip():
         raise ValueError("DATABASE_URL no está configurada.")
-    return create_engine(database_url, pool_pre_ping=True)
+    url = make_url(database_url)
+    if url.get_backend_name() != "postgresql":
+        raise ValueError("DATABASE_URL debe apuntar a PostgreSQL.")
+    return create_engine(url, pool_pre_ping=True)
 
 
 def as_date(value: object) -> date | None:
-    """Normaliza fechas devueltas por PostgreSQL o SQLite."""
+    """Normaliza fechas devueltas por PostgreSQL."""
     if isinstance(value, datetime):
         return value.date()
     if isinstance(value, date):

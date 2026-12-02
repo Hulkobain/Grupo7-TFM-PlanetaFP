@@ -1,11 +1,14 @@
 from datetime import date, datetime
 import os
 from pathlib import Path
+from collections.abc import Iterator
 
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from src.dashboard import api_client
+from src.db.client import create_db_engine
 from src.dashboard.storage import (
     get_alert_history,
     get_alert_records,
@@ -16,8 +19,13 @@ APP_FILE = Path(__file__).resolve().parents[1] / "src" / "dashboard" / "app.py"
 
 
 @pytest.fixture(autouse=True)
-def isolate_dashboard_store(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("DASHBOARD_DB_PATH", str(tmp_path / "dashboard.sqlite3"))
+def isolate_dashboard_store(monkeypatch, postgres_engine) -> Iterator[None]:
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        postgres_engine.url.render_as_string(hide_password=False),
+    )
+    yield
+    st.cache_resource.clear()
 
 
 def _mock_dashboard_api(monkeypatch) -> list[tuple[str, dict[str, object]]]:
@@ -187,8 +195,8 @@ def test_alerts_can_be_assigned_acknowledged_and_resolved(monkeypatch) -> None:
         if widget.key == "assign_alert_ENV-1080"
     ).click().run()
 
-    database_path = Path(os.environ["DASHBOARD_DB_PATH"])
-    alert = get_alert_records(["ENV-1080"], database_path)["ENV-1080"]
+    database_engine = create_db_engine(os.environ["DATABASE_URL"])
+    alert = get_alert_records(["ENV-1080"], database_engine)["ENV-1080"]
     assert alert.assignee == "Equipo Norte"
     assert alert.status == "Asignada"
 
@@ -200,7 +208,7 @@ def test_alerts_can_be_assigned_acknowledged_and_resolved(monkeypatch) -> None:
     ).click().run()
     assert any(
         event.note == "Contactar al equipo"
-        for event in get_alert_history("ENV-1080", database_path)
+        for event in get_alert_history("ENV-1080", database_engine)
     )
 
     next(
@@ -209,7 +217,7 @@ def test_alerts_can_be_assigned_acknowledged_and_resolved(monkeypatch) -> None:
         if widget.key == "acknowledge_alert_ENV-1080"
     ).click().run()
 
-    alert = get_alert_records(["ENV-1080"], database_path)["ENV-1080"]
+    alert = get_alert_records(["ENV-1080"], database_engine)["ENV-1080"]
     assert alert.status == "En curso"
     assert alert.acknowledged_at is not None
     assert datetime.fromisoformat(alert.acknowledged_at).tzinfo is not None
@@ -217,16 +225,17 @@ def test_alerts_can_be_assigned_acknowledged_and_resolved(monkeypatch) -> None:
     next(
         widget for widget in app.button if widget.key == "resolve_alert_ENV-1080"
     ).click().run()
-    alert = get_alert_records(["ENV-1080"], database_path)["ENV-1080"]
+    alert = get_alert_records(["ENV-1080"], database_engine)["ENV-1080"]
     assert alert.status == "Resuelta"
     assert alert.resolved_at is not None
 
     next(
         widget for widget in app.button if widget.key == "reopen_alert_ENV-1080"
     ).click().run()
-    alert = get_alert_records(["ENV-1080"], database_path)["ENV-1080"]
+    alert = get_alert_records(["ENV-1080"], database_engine)["ENV-1080"]
     assert alert.status == "En curso"
     assert alert.resolved_at is None
+    database_engine.dispose()
 
 
 def test_filter_presets_can_be_saved_and_reapplied(monkeypatch) -> None:
@@ -249,10 +258,12 @@ def test_filter_presets_can_be_saved_and_reapplied(monkeypatch) -> None:
         widget for widget in app.button if widget.key == "save_filter_preset"
     ).click().run()
 
-    presets = list_filter_presets(Path(os.environ["DASHBOARD_DB_PATH"]))
+    database_engine = create_db_engine(os.environ["DATABASE_URL"])
+    presets = list_filter_presets(database_engine)
     assert len(presets) == 1
     assert presets[0].filters["risk"] == "Alto"
     assert presets[0].filters["region"] == "Latam"
+    database_engine.dispose()
 
     next(
         widget for widget in app.selectbox if widget.key == "dashboard_filter_risk"

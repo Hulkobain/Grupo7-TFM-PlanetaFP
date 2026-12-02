@@ -1,7 +1,6 @@
 import os
 from datetime import date, datetime, timedelta
 from html import escape
-from pathlib import Path
 from typing import Literal
 
 import altair as alt
@@ -139,12 +138,6 @@ MAP_TILE_URL = (
 MAP_TILE_ATTRIBUTION = (
     "Tiles &copy; Esri — Sources: Esri, HERE, Garmin, FAO, NOAA, USGS, EPA, NPS"
 )
-DATABASE_PATH = Path(
-    os.getenv(
-        "DASHBOARD_DB_PATH",
-        str(Path(__file__).resolve().parents[2] / "data" / "dashboard.sqlite3"),
-    )
-).expanduser()
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 LOAD_ERROR = "No se pudieron cargar los pedidos de la base de datos."
 SOURCE_LABELS = {
@@ -171,16 +164,29 @@ def _normalize_selected_dates(selected_dates: object) -> tuple[date, date]:
     raise TypeError("El rango de fechas del dashboard no tiene un formato válido")
 
 
+@st.cache_resource
+def get_db_engine(url: str):
+    return create_db_engine(url)
+
+
+if not DATABASE_URL:
+    raise ValueError(
+        "DATABASE_URL debe apuntar a PostgreSQL para guardar el estado del dashboard."
+    )
+
+db_engine = get_db_engine(DATABASE_URL)
+
+
 def _assign_alert(shipment_id: str) -> None:
     assignee = st.session_state[f"alert_assignee_{shipment_id}"].strip()
     if assignee:
-        update_alert_assignee(shipment_id, assignee, DATABASE_PATH)
+        update_alert_assignee(shipment_id, assignee, db_engine)
         st.toast("Responsable guardado.", icon=":material/check:")
 
 
 def _save_alert_note(shipment_id: str) -> None:
     note_key = f"alert_note_{shipment_id}"
-    add_alert_note(shipment_id, st.session_state[note_key], DATABASE_PATH)
+    add_alert_note(shipment_id, st.session_state[note_key], db_engine)
     st.session_state[note_key] = ""
     st.toast("Nota guardada en el historial.", icon=":material/check:")
 
@@ -190,7 +196,7 @@ def _transition_alert(
     action: Literal["acknowledge", "resolve", "reopen"],
 ) -> None:
     note = st.session_state.get(f"alert_note_{shipment_id}", "")
-    transition_alert(shipment_id, action, note, DATABASE_PATH)
+    transition_alert(shipment_id, action, note, db_engine)
     st.toast("Estado de la alerta actualizado.", icon=":material/check:")
 
 
@@ -205,7 +211,7 @@ def _apply_filter_preset(filters: dict[str, str]) -> None:
 
 
 def _delete_filter_preset(name: str) -> None:
-    delete_filter_preset(name, DATABASE_PATH)
+    delete_filter_preset(name, db_engine)
     st.toast(f"Vista «{name}» eliminada.", icon=":material/delete:")
 
 
@@ -219,7 +225,7 @@ st.set_page_config(
     layout="wide",
 )
 
-initialize_store(DATABASE_PATH)
+initialize_store(db_engine)
 
 
 @st.cache_data(ttl=15, max_entries=4, show_spinner=False)
@@ -227,12 +233,6 @@ def load_api_health(base_url: str) -> ApiHealth:
     return check_api_health(base_url)
 
 
-@st.cache_resource
-def get_db_engine(url: str):
-    return create_db_engine(url)
-
-
-db_engine = None
 db_info = None
 db_error = ""
 coordinates: dict[str, tuple[float, float]] = {}
@@ -241,7 +241,6 @@ region_options = ["Todas"]
 
 if DATABASE_URL:
     try:
-        db_engine = get_db_engine(DATABASE_URL)
         db_info = inspect_database(db_engine)
         if db_info.available:
             coordinates = fetch_region_coordinates(db_engine)
@@ -370,7 +369,7 @@ with st.sidebar:
         args=(st.session_state, default_start_date, default_end_date),
     )
     with st.expander("Vistas guardadas", icon=":material/bookmarks:"):
-        saved_presets = list_filter_presets(DATABASE_PATH)
+        saved_presets = list_filter_presets(db_engine)
         if saved_presets:
             selected_preset = st.selectbox(
                 "Vista",
@@ -423,9 +422,9 @@ with st.sidebar:
                         "region": selected_region,
                         "search": search_query.strip(),
                     },
-                    DATABASE_PATH,
+                    db_engine,
                 )
-                st.success("Vista guardada en este equipo.")
+                st.success("Vista guardada en PostgreSQL.")
     st.caption("Las simulaciones no se ven afectadas por estos filtros.")
 
 if source_is_database:
@@ -489,10 +488,10 @@ alert_shipments = sorted(
     key=lambda shipment: shipment["probability"],
     reverse=True,
 )
-sync_alerts(alert_shipments, ALERT_THRESHOLD, DATABASE_PATH)
+sync_alerts(alert_shipments, ALERT_THRESHOLD, db_engine)
 alert_records = get_alert_records(
     [shipment["shipment_id"] for shipment in alert_shipments],
-    DATABASE_PATH,
+    db_engine,
 )
 active_alert_shipments = [
     shipment
@@ -747,8 +746,7 @@ with alert_tab:
     st.subheader("Gestión de alertas", icon=":material/notifications_active:")
     st.caption(
         "Asigna responsables, registra notas y lleva cada aviso hasta su "
-        "resolución. El historial se guarda en SQLite local; no se sincroniza "
-        "entre usuarios."
+        "resolución. El historial y el estado compartido se guardan en PostgreSQL."
     )
     st.caption(
         f"Vista actual · {len(alert_shipments)} avisos · "
@@ -894,7 +892,7 @@ with alert_tab:
                     )
 
                 with st.expander("Historial de atención"):
-                    history = get_alert_history(shipment_id, DATABASE_PATH)
+                    history = get_alert_history(shipment_id, db_engine)
                     if history:
                         for event in history:
                             event_time = datetime.fromisoformat(
