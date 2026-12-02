@@ -33,6 +33,8 @@ RUN pip install --no-cache-dir -r requirements-dashboard.txt
 COPY --chown=app:app src/__init__.py ./src/__init__.py
 COPY --chown=app:app src/dashboard/ ./src/dashboard/
 COPY --chown=app:app src/db/ ./src/db/
+COPY --chown=app:app .streamlit/ .streamlit/
+RUN mkdir -p /persistent && chown -R app:app /persistent
 USER 10001:10001
 EXPOSE 8501
 CMD ["streamlit", "run", "src/dashboard/app.py", "--server.address=0.0.0.0", "--server.port=8501"]

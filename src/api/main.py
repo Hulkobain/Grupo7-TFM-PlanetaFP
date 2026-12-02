@@ -5,6 +5,7 @@ import os
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.db.client import create_db_engine, record_shipment
@@ -73,7 +74,10 @@ async def _predict(
         try:
             await send_high_risk_alert(
                 shipment.model_dump(mode="json"),
-                prediction.model_dump(mode="json"),
+                prediction.model_dump(
+                    mode="json",
+                    exclude={"feature_contributions"},
+                ),
                 webhook_client,
             )
         except (httpx.HTTPError, ValueError):
@@ -92,7 +96,7 @@ async def _predict(
 async def ingest_shipment(
     shipment: ShipmentFeatures,
     request: Request,
-) -> IngestResponse:
+) -> JSONResponse:
     prediction = await _predict(shipment, request)
 
     shipment_id = None
@@ -111,17 +115,22 @@ async def ingest_shipment(
                 detail="No se pudo registrar el pedido.",
             )
 
-    return IngestResponse(
+    response = IngestResponse(
         status="processed",
         shipment=shipment,
         prediction=prediction,
         shipment_id=shipment_id,
     )
+    payload = response.model_dump(mode="json", exclude_none=True)
+    # El contrato mantiene ``shipment_id`` aunque no haya base de datos.
+    payload["shipment_id"] = shipment_id
+    return JSONResponse(content=payload)
 
 
 @app.post(
     "/predict",
     response_model=PredictionResponse,
+    response_model_exclude_none=True,
     tags=["predictions"],
 )
 async def predict_shipment(

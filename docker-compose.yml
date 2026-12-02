@@ -29,6 +29,8 @@ services:
     environment:
       MODEL_ARTIFACT_DIR: /app/src/ml/artifacts
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?Define POSTGRES_USER en tu .env}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en tu .env}@db:5432/${POSTGRES_DB:?Define POSTGRES_DB en tu .env}
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+      WEBHOOK_MAX_ATTEMPTS: ${WEBHOOK_MAX_ATTEMPTS:-3}
     volumes:
       - ${MODEL_ARTIFACT_HOST_DIR:-./src/ml/artifacts}:/app/src/ml/artifacts:ro
     ports:
@@ -55,6 +57,9 @@ services:
     environment:
       API_BASE_URL: http://api:8000
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?Define POSTGRES_USER en tu .env}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en tu .env}@db:5432/${POSTGRES_DB:?Define POSTGRES_DB en tu .env}
+      DASHBOARD_DB_PATH: /persistent/dashboard.sqlite3
+    volumes:
+      - dashboard-data:/persistent
     ports:
       - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
     depends_on:
@@ -76,3 +81,4 @@ services:
 
 volumes:
   pgdata:
+  dashboard-data:

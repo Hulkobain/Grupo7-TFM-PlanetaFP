@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from src.api.inference import InferenceService, load_inference_service
 from src.api.main import app
-from src.api.schemas import PredictionResponse
+from src.api.schemas import FeatureContribution
 from src.data.clean import ORDER_LEVEL_FEATURES
 
 SHIPMENT = {
@@ -42,6 +42,24 @@ class FixedProbabilityModel:
         self.features = features
         return np.array([[0.25, 0.75]])
 
+    def get_booster(self):
+        if self.features is None:
+            raise RuntimeError("predict_proba debe ejecutarse antes")
+        return FixedProbabilityBooster(len(self.features.columns))
+
+
+class FixedProbabilityBooster:
+    def __init__(self, feature_count: int) -> None:
+        self.feature_count = feature_count
+
+    def predict(self, features: xgb.DMatrix, pred_contribs: bool) -> np.ndarray:
+        assert pred_contribs
+        assert features.num_col() == self.feature_count
+        contributions = np.zeros((1, self.feature_count + 1))
+        contributions[0, 0] = 0.2
+        contributions[0, -2] = -0.3
+        return contributions
+
 
 def test_inference_transforms_shipment_and_applies_model_threshold() -> None:
     feature_names = [
@@ -58,10 +76,17 @@ def test_inference_transforms_shipment_and_applies_model_threshold() -> None:
 
     prediction = service.predict(SHIPMENT)
 
-    assert prediction == PredictionResponse(
-        delay_risk=True,
-        delay_probability=0.75,
-        threshold=0.7,
+    assert prediction.delay_risk is True
+    assert prediction.delay_probability == 0.75
+    assert prediction.threshold == 0.7
+    assert prediction.feature_contributions is not None
+    assert prediction.feature_contributions[0] == FeatureContribution(
+        feature="Order Region_Western Europe",
+        contribution=-0.3,
+    )
+    assert prediction.feature_contributions[1] == FeatureContribution(
+        feature="order_timestamp",
+        contribution=0.2,
     )
     assert model.features is not None
     assert model.features.columns.tolist() == feature_names
@@ -120,6 +145,11 @@ def test_api_predicts_with_native_xgboost_artifact(tmp_path, monkeypatch) -> Non
         prediction["delay_probability"] >= prediction["threshold"]
     )
     assert "no confirmación" in prediction["interpretation"]
+    assert len(prediction["feature_contributions"]) == 5
+    assert all(
+        set(contribution) == {"feature", "contribution"}
+        for contribution in prediction["feature_contributions"]
+    )
 
 
 def test_load_inference_service_reports_missing_artifacts(tmp_path) -> None:
