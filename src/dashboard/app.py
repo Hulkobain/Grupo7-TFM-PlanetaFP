@@ -25,19 +25,21 @@ from src.db.client import (
     inspect_database,
 )
 from src.dashboard.filters import (
+    API_RECORDED_STATUS,
     DEMO_SHIPMENTS,
     assess_demo_data_quality,
+    average_risk_by_region,
     compare_demo_groups,
-    demo_operational_report,
     demo_map_points,
     demo_map_region_at,
+    demo_operational_report,
     demo_shipments_csv,
-    demo_region_risk,
     filter_demo_shipments,
     previous_period_range,
     reset_filter_state,
+    shipment_origin,
     summarize_daily_risk,
-    summarize_demo_shipments,
+    summarize_shipments,
     suggested_demo_actions,
 )
 from src.dashboard.storage import (
@@ -459,12 +461,12 @@ else:
         search_query,
     )
 
-summary = summarize_demo_shipments(filtered_shipments)
+summary = summarize_shipments(filtered_shipments)
 data_quality = assess_demo_data_quality(
     filtered_shipments if source_is_database else DEMO_SHIPMENTS,
     known_regions=set(coordinates) if source_is_database else None,
 )
-region_risk = demo_region_risk(filtered_shipments)
+region_risk = average_risk_by_region(filtered_shipments)
 daily_risk = summarize_daily_risk(filtered_shipments)
 recent_shipments = sorted(
     filtered_shipments,
@@ -655,6 +657,17 @@ with control_tab:
             help="Regiones con una probabilidad media igual o superior al 60%.",
             border=True,
         )
+
+    api_recorded = sum(
+        1
+        for shipment in filtered_shipments
+        if shipment["status"] == API_RECORDED_STATUS
+    )
+    st.caption(
+        f"Origen de los pedidos filtrados: {api_recorded} registrados por la API "
+        f"(/ingest) y {len(filtered_shipments) - api_recorded} de la muestra "
+        "histórica inicial."
+    )
 
     if not filtered_shipments:
         st.info(
@@ -1006,10 +1019,10 @@ with analysis_tab:
                 selected_region,
             )
         if current_period_shipments and previous_period_shipments:
-            current_period_summary = summarize_demo_shipments(
+            current_period_summary = summarize_shipments(
                 current_period_shipments
             )
-            previous_period_summary = summarize_demo_shipments(
+            previous_period_summary = summarize_shipments(
                 previous_period_shipments
             )
             comparison_columns = st.columns(3)
@@ -1331,7 +1344,7 @@ with analysis_tab:
                     f"Coordenada representativa de {detail_point['city']}; "
                     "no corresponde a una dirección o posición GPS del pedido."
                 )
-                detail_summary = summarize_demo_shipments(region_shipments)
+                detail_summary = summarize_shipments(region_shipments)
                 detail_columns = st.columns(3)
                 detail_columns[0].metric(
                     "Pedidos en la zona",
@@ -1482,6 +1495,7 @@ with analysis_tab:
                     "Región": shipment["region"],
                     "Riesgo": shipment["risk"],
                     "Probabilidad": shipment["probability"],
+                    "Origen": shipment_origin(shipment["status"]),
                     "Estado": shipment["status"],
                 }
                 for shipment in recent_shipments
