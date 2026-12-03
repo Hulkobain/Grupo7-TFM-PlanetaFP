@@ -8,13 +8,18 @@ from math import isfinite
 from typing import Literal, TypedDict
 
 
-class DemoShipment(TypedDict):
+class ShipmentRecord(TypedDict):
+    """Pedido tal y como lo devuelve ``src.db.client.fetch_shipments``."""
     shipment_id: str
     order_date: date
     region: str
     risk: str
     probability: float
     status: str
+
+
+# Alias de compatibilidad: nombre usado por el código de develop.
+DemoShipment = ShipmentRecord
 
 
 class DailyRiskSummary(TypedDict):
@@ -59,9 +64,10 @@ DATE_FILTER_KEY = "dashboard_filter_dates"
 RISK_FILTER_KEY = "dashboard_filter_risk"
 REGION_FILTER_KEY = "dashboard_filter_region"
 SEARCH_FILTER_KEY = "dashboard_filter_search"
+API_RECORDED_STATUS = "Estimado"
 
 
-DEMO_SHIPMENTS: tuple[DemoShipment, ...] = (
+DEMO_SHIPMENTS: tuple[ShipmentRecord, ...] = (
     {
         "shipment_id": "ENV-1024",
         "order_date": date(2026, 10, 1),
@@ -412,13 +418,13 @@ def _normalize_search_text(value: str) -> str:
 
 
 def filter_demo_shipments(
-    shipments: Sequence[DemoShipment],
+    shipments: Sequence[ShipmentRecord],
     start_date: date,
     end_date: date,
     risk: str,
     region: str,
     search_query: str = "",
-) -> list[DemoShipment]:
+) -> list[ShipmentRecord]:
     normalized_query = _normalize_search_text(search_query.strip())
     return [
         shipment
@@ -444,7 +450,7 @@ def filter_demo_shipments(
 
 
 def summarize_daily_risk(
-    shipments: Sequence[DemoShipment],
+    shipments: Sequence[ShipmentRecord],
 ) -> list[DailyRiskSummary]:
     daily_probabilities: dict[date, list[float]] = defaultdict(list)
     for shipment in shipments:
@@ -467,7 +473,7 @@ def previous_period_range(start_date: date, end_date: date) -> tuple[date, date]
     return previous_start, previous_end
 
 
-def demo_shipments_csv(shipments: Sequence[DemoShipment]) -> str:
+def demo_shipments_csv(shipments: Sequence[ShipmentRecord]) -> str:
     output = StringIO(newline="")
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow(
@@ -487,9 +493,15 @@ def demo_shipments_csv(shipments: Sequence[DemoShipment]) -> str:
     return output.getvalue()
 
 
-def summarize_demo_shipments(
-    shipments: Sequence[DemoShipment],
+def shipment_origin(status: str) -> str:
+    """Distingue los pedidos enviados a /ingest de la muestra histórica inicial."""
+    return "API (/ingest)" if status == API_RECORDED_STATUS else "Muestra histórica"
+
+
+def summarize_shipments(
+    shipments: Sequence[ShipmentRecord],
 ) -> dict[str, int | float]:
+    """KPIs del histórico (PostgreSQL), no de la simulación del formulario."""
     if not shipments:
         return {
             "shipments": 0,
@@ -692,7 +704,7 @@ def demo_operational_report(
     return "\n".join(lines)
 
 
-def demo_region_risk(shipments: Sequence[DemoShipment]) -> dict[str, float]:
+def average_risk_by_region(shipments: Sequence[ShipmentRecord]) -> dict[str, float]:
     regional_probabilities: dict[str, list[float]] = defaultdict(list)
     for shipment in shipments:
         regional_probabilities[shipment["region"]].append(shipment["probability"])
@@ -702,8 +714,8 @@ def demo_region_risk(shipments: Sequence[DemoShipment]) -> dict[str, float]:
     }
 
 
-def demo_map_points(
-    shipments: Sequence[DemoShipment],
+def map_points_for_shipments(
+    shipments: Sequence[ShipmentRecord],
     coordinates: Mapping[str, tuple[float, float]] | None = None,
 ) -> list[DemoMapPoint]:
     """Agrega los pedidos por región y devuelve un punto por región.
@@ -756,3 +768,9 @@ def demo_map_region_at(
         ),
         None,
     )
+
+
+# Aliases de compatibilidad tras la integración de la lógica de PostgreSQL.
+demo_region_risk = average_risk_by_region
+summarize_demo_shipments = summarize_shipments
+demo_map_points = map_points_for_shipments

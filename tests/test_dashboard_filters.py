@@ -4,17 +4,18 @@ from src.db.client import risk_level_from_probability
 from src.dashboard.filters import (
     DEMO_SHIPMENTS,
     assess_demo_data_quality,
+    average_risk_by_region,
     compare_demo_groups,
-    demo_operational_report,
     demo_map_points,
     demo_map_region_at,
+    demo_operational_report,
     demo_shipments_csv,
-    demo_region_risk,
     filter_demo_shipments,
     previous_period_range,
     reset_filter_state,
+    shipment_origin,
     summarize_daily_risk,
-    summarize_demo_shipments,
+    summarize_shipments,
 )
 
 
@@ -152,13 +153,13 @@ def test_summary_and_region_risk_use_filtered_shipments() -> None:
         "Todas",
     )
 
-    assert summarize_demo_shipments(shipments) == {
+    assert summarize_shipments(shipments) == {
         "shipments": 2,
         "high_risk": 2,
         "average_probability": 0.7,
         "critical_regions": 2,
     }
-    assert demo_region_risk(shipments) == {"Norte": 0.72, "Latam": 0.68}
+    assert average_risk_by_region(shipments) == {"Norte": 0.72, "Latam": 0.68}
 
 
 def test_demo_map_points_aggregate_shipments_by_reference_region() -> None:
@@ -217,13 +218,13 @@ def test_no_matches_return_empty_summary() -> None:
     )
 
     assert shipments == []
-    assert summarize_demo_shipments(shipments) == {
+    assert summarize_shipments(shipments) == {
         "shipments": 0,
         "high_risk": 0,
         "average_probability": 0.0,
         "critical_regions": 0,
     }
-    assert demo_region_risk(shipments) == {}
+    assert average_risk_by_region(shipments) == {}
     assert demo_map_points(shipments) == []
 
 
@@ -304,3 +305,9 @@ def test_reset_filter_state_restores_default_values() -> None:
         "dashboard_filter_region": "Todas",
         "dashboard_filter_search": "",
     }
+
+
+def test_shipment_origin_distinguishes_api_records_from_seed_data() -> None:
+    assert shipment_origin("Estimado") == "API (/ingest)"
+    assert shipment_origin("Retrasado") == "Muestra histórica"
+    assert shipment_origin("A tiempo") == "Muestra histórica"

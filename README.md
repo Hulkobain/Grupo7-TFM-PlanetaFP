@@ -168,7 +168,7 @@ exportarlas en la terminal.
 | `API_BASE_URL` | `http://127.0.0.1:8000` | Dashboard | URL de la API que consume el dashboard. En Compose se fija a `http://api:8000`. |
 | `API_PORT` | `8000` | Docker Compose | Puerto del host publicado para la API. |
 | `DASHBOARD_PORT` | `8501` | Docker Compose | Puerto del host publicado para el dashboard. |
-| `POSTGRES_PORT` | `5432` | Docker Compose | Puerto local publicado para PostgreSQL en `127.0.0.1`. |
+| `POSTGRES_PORT` | `5432` | Docker Compose | Puerto del host publicado para PostgreSQL, solo en `127.0.0.1` (loopback). |
 | `MODEL_ARTIFACT_HOST_DIR` | `./src/ml/artifacts` | Docker Compose | Directorio del host que se monta en la API en solo lectura. |
 | `POSTGRES_DB` | — | PostgreSQL | Nombre de la base de datos; obligatorio en `.env` para Compose. |
 | `POSTGRES_USER` | — | PostgreSQL | Usuario de la base de datos; obligatorio en `.env` para Compose. |
@@ -658,12 +658,14 @@ docker compose up --build
 ```
 
 La API queda disponible en `http://localhost:8000` y el dashboard en
-`http://localhost:8501`. PostgreSQL se publica solo en `127.0.0.1` usando el
-puerto `POSTGRES_PORT` (por defecto 5432). Compose exige `POSTGRES_DB`,
-`POSTGRES_USER` y `POSTGRES_PASSWORD` en `.env` (sin valores
-por defecto versionados) y espera a que `api` y `db` superen sus *healthchecks*
-antes de iniciar el panel. Los puertos del host se cambian con `API_PORT` y
-`DASHBOARD_PORT`.
+`http://localhost:8501`. PostgreSQL se publica **solo en `127.0.0.1`**
+(`POSTGRES_PORT`, por defecto `5432`): la API y el dashboard acceden por la red
+interna de Compose (`db:5432`) y el mapeo en loopback permite usar clientes del
+host (TablePlus, DBeaver, `psql`) sin exponer la base de datos a la LAN.
+Compose exige `POSTGRES_DB`, `POSTGRES_USER` y `POSTGRES_PASSWORD` en `.env` (sin
+valores por defecto versionados) y espera a que `api` y `db` superen sus
+*healthchecks* antes de iniciar el panel. Los puertos del host se cambian con
+`API_PORT`, `DASHBOARD_PORT` y `POSTGRES_PORT`.
 
 El Dockerfile define objetivos de construcción independientes (`api` y
 `dashboard`) sobre `python:3.10-slim`. Ambos comparten `src/db/client.py` e
@@ -701,8 +703,22 @@ Variables relacionadas:
 - `DATABASE_URL`: la usan tanto la API como Streamlit cuando se ejecutan fuera
   de Docker. Compose la construye a partir de las variables anteriores usando el
   host `db`.
-- PostgreSQL se expone únicamente en la interfaz local. Usa `POSTGRES_PORT`
-  para elegir otro puerto si el 5432 ya está ocupado.
+- `POSTGRES_PORT`: puerto publicado en el host para PostgreSQL; por defecto
+  `5432`. El mapeo se ata a `127.0.0.1`, de modo que la base de datos **no queda
+  accesible desde otras interfaces de red**. Sirve para conectar clientes
+  gráficos o ejecuciones locales:
+
+  | Campo | Valor |
+  | --- | --- |
+  | Host | `127.0.0.1` |
+  | Puerto | `POSTGRES_PORT` (`5432`) |
+  | Base de datos | `POSTGRES_DB` (`supplychain`) |
+  | Usuario | `POSTGRES_USER` (`app`) |
+  | Contraseña | `POSTGRES_PASSWORD` |
+
+  Si prefieres no publicar nada, sigue funcionando
+  `docker compose exec db psql`. No cambies el mapeo a `"5432:5432"` sin IP de
+  host: eso sí expondría la base de datos a la red local.
 
 Consultas útiles (ajusta usuario y base de datos si cambiaste los valores):
 

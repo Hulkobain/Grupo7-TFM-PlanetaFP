@@ -8,6 +8,9 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./docker/db/init:/docker-entrypoint-initdb.d:ro
+    # Publicado solo en loopback: la API y el dashboard acceden por la red
+    # interna de Compose (`db:5432`); el mapeo sirve para clientes del host
+    # (TablePlus, DBeaver, psql) sin exponer la base de datos a la LAN.
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
