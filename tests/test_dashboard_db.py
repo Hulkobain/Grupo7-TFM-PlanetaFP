@@ -1,7 +1,6 @@
 from datetime import date, datetime
 
 import pytest
-from sqlalchemy import create_engine
 
 from src.db.client import (
     create_db_engine,
@@ -10,7 +9,7 @@ from src.db.client import (
     fetch_shipments,
     inspect_database,
 )
-from tests.db_support import create_test_engine, regions, shipments
+from tests.db_support import metadata, regions, shipments
 
 SAMPLE_SHIPMENTS = [
     {
@@ -72,12 +71,12 @@ SAMPLE_REGIONS = [
 
 
 @pytest.fixture
-def engine():
-    engine = create_test_engine()
-    with engine.begin() as connection:
+def engine(postgres_engine):
+    metadata.create_all(postgres_engine)
+    with postgres_engine.begin() as connection:
         connection.execute(shipments.insert(), SAMPLE_SHIPMENTS)
         connection.execute(regions.insert(), SAMPLE_REGIONS)
-    return engine
+    return postgres_engine
 
 
 def test_inspect_database_reports_count_and_bounds(engine) -> None:
@@ -90,10 +89,10 @@ def test_inspect_database_reports_count_and_bounds(engine) -> None:
     assert "4 pedidos" in info.detail
 
 
-def test_inspect_database_reports_unavailable_when_schema_is_missing() -> None:
-    empty_engine = create_engine("sqlite:///:memory:")
-
-    info = inspect_database(empty_engine)
+def test_inspect_database_reports_unavailable_when_schema_is_missing(
+    postgres_engine,
+) -> None:
+    info = inspect_database(postgres_engine)
 
     assert not info.available
     assert "No se pudieron cargar" in info.detail
@@ -156,3 +155,8 @@ def test_fetch_regions_and_coordinates(engine) -> None:
 def test_create_db_engine_rejects_empty_url() -> None:
     with pytest.raises(ValueError, match="DATABASE_URL"):
         create_db_engine("  ")
+
+
+def test_create_db_engine_rejects_non_postgresql_url() -> None:
+    with pytest.raises(ValueError, match="PostgreSQL"):
+        create_db_engine("mysql://user:password@localhost/database")

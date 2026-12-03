@@ -21,9 +21,6 @@ dist/
 !/data/raw/.gitkeep
 /data/cleaned/*
 !/data/cleaned/.gitkeep
-/data/dashboard.sqlite3
-/data/dashboard.sqlite3-shm
-/data/dashboard.sqlite3-wal
 .DS_Store
 .vscode/
 AGENTS.md

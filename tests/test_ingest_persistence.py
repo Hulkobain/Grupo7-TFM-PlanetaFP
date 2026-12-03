@@ -14,7 +14,7 @@ from src.db.client import (
     record_shipment,
     risk_level_from_probability,
 )
-from tests.db_support import create_test_engine
+from tests.db_support import metadata
 
 SHIPMENT = {
     "order_date": "2026-10-16T10:30:00Z",
@@ -61,14 +61,18 @@ def configure_api(monkeypatch, db_engine=None) -> None:
     )
     if db_engine is not None:
         monkeypatch.setattr(api_main, "create_db_engine", lambda url: db_engine)
-        monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
+        monkeypatch.setenv(
+            "DATABASE_URL",
+            db_engine.url.render_as_string(hide_password=False),
+        )
     else:
         monkeypatch.delenv("DATABASE_URL", raising=False)
 
 
 @pytest.fixture
-def db_engine():
-    return create_test_engine()
+def db_engine(postgres_engine):
+    metadata.create_all(postgres_engine)
+    return postgres_engine
 
 
 @pytest.fixture
@@ -111,7 +115,7 @@ def test_ingest_persists_shipment_prediction_and_items(client, db_engine) -> Non
     assert len(rows) == 1
     row = rows[0]
     assert row["shipment_id"] == shipment_id
-    assert row["order_date"].startswith("2026-10-16 10:30:00")
+    assert row["order_date"] == datetime(2026, 10, 16, 10, 30)
     assert bool(row["delay_risk"]) is True
     assert row["prediction_threshold"] == 0.5
     assert row["risk_level"] == "Alto"
@@ -138,14 +142,12 @@ def test_predict_does_not_persist_anything(client, db_engine) -> None:
     assert item_rows(db_engine) == []
 
 
-def test_ingest_without_database_returns_no_identifier(monkeypatch) -> None:
+def test_api_startup_requires_postgresql_database(monkeypatch) -> None:
     configure_api(monkeypatch)
 
-    with TestClient(app) as client:
-        response = client.post("/ingest", json=SHIPMENT)
-
-    assert response.status_code == 200
-    assert response.json()["shipment_id"] is None
+    with pytest.raises(ValueError, match="DATABASE_URL"):
+        with TestClient(app):
+            pass
 
 
 def test_ingest_reports_database_failure(monkeypatch, db_engine) -> None:
