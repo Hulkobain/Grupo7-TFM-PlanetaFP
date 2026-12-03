@@ -49,7 +49,7 @@ Desde un clon limpio:
 ```bash
 git clone https://github.com/Hulkobain/Grupo7-TFM-PlanetaFP.git
 cd Grupo7-TFM-PlanetaFP
-git checkout v1.0.0-nf3   # tag de la entrega NF3 (o el tag vigente)
+git checkout feature/postgresql-dashboard-storage
 cp .env.example .env
 docker compose up --build -d
 docker compose ps
@@ -74,6 +74,9 @@ Qué hace Compose:
   iniciar el dashboard.
 - Conecta el dashboard con la API mediante la red interna de Compose
   (`http://api:8000`) y con PostgreSQL mediante `DATABASE_URL`.
+- Persiste pedidos, alertas, historial y filtros guardados en PostgreSQL.
+- Publica PostgreSQL solo en `127.0.0.1`, para permitir desarrollo local y
+  pruebas sin exponer la base de datos a otras interfaces de red.
 - No copia `data/` ni `tests/` dentro de las imágenes.
 
 Antes del primer arranque, sustituye `POSTGRES_PASSWORD` en `.env` por un valor
@@ -137,9 +140,10 @@ streamlit run src/dashboard/app.py
 ```
 
 El dashboard usa por defecto `http://127.0.0.1:8000` para hablar con la API.
-La API y Streamlit **no cargan `.env` automáticamente**; los valores por defecto
-funcionan sin configuración. Si necesitas cambiar el webhook o las rutas,
-exporta las variables en la terminal antes de arrancar:
+La API y Streamlit **no cargan `.env` automáticamente**. Ambos requieren
+`DATABASE_URL` apuntando a PostgreSQL; expórtala junto con el resto de variables
+antes de arrancarlos. Si necesitas cambiar el webhook o las rutas, configúralas
+también en la terminal:
 
 ```bash
 set -a
@@ -148,7 +152,8 @@ set +a
 ```
 
 En PowerShell puedes definirlas directamente, por ejemplo:
-`$env:WEBHOOK_URL = "https://example.test/alerts"`.
+`$env:DATABASE_URL = "postgresql+psycopg://app:TU_PASSWORD@127.0.0.1:5432/supplychain"`
+y `$env:WEBHOOK_URL = "https://example.test/alerts"`.
 
 ### Variables de entorno
 
@@ -163,12 +168,13 @@ exportarlas en la terminal.
 | `API_BASE_URL` | `http://127.0.0.1:8000` | Dashboard | URL de la API que consume el dashboard. En Compose se fija a `http://api:8000`. |
 | `API_PORT` | `8000` | Docker Compose | Puerto del host publicado para la API. |
 | `DASHBOARD_PORT` | `8501` | Docker Compose | Puerto del host publicado para el dashboard. |
+| `POSTGRES_PORT` | `5432` | Docker Compose | Puerto local publicado para PostgreSQL en `127.0.0.1`. |
 | `MODEL_ARTIFACT_HOST_DIR` | `./src/ml/artifacts` | Docker Compose | Directorio del host que se monta en la API en solo lectura. |
 | `POSTGRES_DB` | — | PostgreSQL | Nombre de la base de datos; obligatorio en `.env` para Compose. |
 | `POSTGRES_USER` | — | PostgreSQL | Usuario de la base de datos; obligatorio en `.env` para Compose. |
 | `POSTGRES_PASSWORD` | — | PostgreSQL | Contraseña de la base de datos; obligatorio en `.env` para Compose. |
-| `DATABASE_URL` | Vacío | API y dashboard | URL de PostgreSQL. Compose la construye con el host `db`; fuera de Docker debe apuntar al host donde escuche PostgreSQL. Sin ella, `/ingest` no persiste y el dashboard usa los datos de ejemplo. |
-| `DASHBOARD_DB_PATH` | `data/dashboard.sqlite3` | Dashboard | Ruta del SQLite local para alertas y vistas guardadas. En Compose se fija a `/persistent/dashboard.sqlite3`. |
+| `DATABASE_URL` | Obligatoria | API y dashboard | URL de PostgreSQL. Compose la construye con el host `db`; fuera de Docker debe apuntar al host de PostgreSQL. Sin ella, los servicios no arrancan. |
+| `TEST_DATABASE_URL` | Sin valor por defecto | Pruebas | URL PostgreSQL accesible desde el host. Las pruebas crean un esquema temporal aislado y lo eliminan al terminar. |
 
 ### Verificación rápida
 
@@ -212,15 +218,33 @@ indica que el artefacto del modelo no está disponible.
 
 ### Pruebas automatizadas
 
+Las pruebas que acceden a datos requieren PostgreSQL. Con Docker Compose activo,
+configura una URL local usando la misma base y credenciales de `.env`; el
+*fixture* crea un esquema temporal independiente para cada prueba y lo elimina
+al finalizar. En PowerShell:
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql+psycopg://app:TU_PASSWORD@127.0.0.1:5432/supplychain"
+```
+
+En Bash:
+
+```bash
+export TEST_DATABASE_URL="postgresql+psycopg://app:TU_PASSWORD@127.0.0.1:5432/supplychain"
+```
+
+Si la contraseña contiene caracteres reservados para URL, codifícalos antes de
+usarlos en la URL.
+
 ```bash
 python -m pytest
 python -m pytest tests/test_api.py::test_health_returns_ok
 python -m pytest tests/test_pipeline.py
 ```
 
-Las pruebas se ejecutan siempre desde la raíz del repositorio, porque importan
-`src.api.*` como paquete. No hay `conftest.py` ni `pytest.ini`; pytest descubre
-`tests/test_*.py`.
+Las pruebas se ejecutan desde la raíz del repositorio porque importan `src.api.*`
+como paquete. PostgreSQL se publica únicamente en `127.0.0.1`; puedes cambiar su
+puerto con `POSTGRES_PORT`.
 
 ## Comandos disponibles
 
@@ -397,7 +421,8 @@ Grupo7-TFM-PlanetaFP/
 │   ├── Fase0_Presentacion_alineacion_viabilidad_Grupo7.pdf
 │   ├── Fase1_Grupo7.pdf
 │   ├── Fase2_Grupo7.pdf
-│   └── arquitectura.png
+│   ├── arquitectura.png
+│   └── arquitectura_nf4.md       # diagrama Mermaid editable
 ├── environment/
 │   ├── requirements.txt
 │   ├── requirements-api.txt
@@ -417,7 +442,7 @@ Grupo7-TFM-PlanetaFP/
 │   │   ├── api_client.py
 │   │   ├── app.py
 │   │   ├── filters.py
-│   │   └── storage.py             # alertas y vistas guardadas (SQLite local)
+│   │   └── storage.py             # alertas, historial y vistas en PostgreSQL
 │   ├── data/
 │   │   ├── __init__.py
 │   │   ├── clean.py
@@ -471,7 +496,7 @@ El repositorio se organiza así:
 - `scripts/`: utilidades de soporte, como la generación del SQL de semilla.
 - `src/api/`: API FastAPI, esquemas Pydantic, inferencia y webhooks.
 - `src/dashboard/`: dashboard Streamlit, cliente HTTP, filtros y almacenamiento
-  local de alertas y vistas guardadas.
+  PostgreSQL de alertas y vistas guardadas.
 - `src/data/`: descarga y limpieza del dataset.
 - `src/db/`: acceso SQL compartido por la API y el dashboard.
 - `src/ml/`: entrenamiento, evaluación, comparación y artefactos del modelo.
@@ -479,16 +504,18 @@ El repositorio se organiza así:
 
 ## Arquitectura
 
-![Arquitectura](docs/arquitectura.png)
+![Arquitectura NF4 con los flujos de predicción, persistencia y entrenamiento](docs/arquitectura.png)
 
-La aplicación se divide en tres capas:
-
-- **Ingesta y servicio**: API FastAPI sobre Uvicorn. Recibe JSON, valida con
-  Pydantic y carga el modelo en el ciclo de vida (`lifespan`) de la aplicación.
-- **Inteligencia predictiva**: modelo XGBoost en formato nativo y transformación
-  de *features* en memoria, sin I/O a disco durante las peticiones.
-- **Consumo**: dashboard Streamlit que consulta la API y formulario de
-  simulación de pedidos.
+- El dashboard Streamlit consulta los pedidos en PostgreSQL y usa datos de
+  ejemplo como alternativa si no hay pedidos disponibles. Guarda en esa misma
+  base los estados y el historial de alertas, además de los filtros guardados.
+  El formulario envía el pedido a `POST /predict`.
+- FastAPI carga el modelo XGBoost y sus metadatos al arrancar. Tanto
+  `POST /predict` como `POST /ingest` ejecutan la inferencia y pueden emitir
+  un webhook si el riesgo es alto y hay un destino configurado.
+  Solo `POST /ingest` guarda el pedido y su predicción en PostgreSQL.
+- El entrenamiento se ejecuta fuera de línea con datos históricos de DataCo.
+  Produce el modelo y los metadatos que Docker Compose monta en la API.
 
 ## API de ingesta y predicción
 
@@ -509,9 +536,8 @@ valida el mismo contrato y devuelve solo la predicción, sin escribir nada.
 El histórico de pedidos está en PostgreSQL y el dashboard lo consulta
 directamente. Los pedidos enviados a `/ingest` se añaden a ese histórico y
 aparecen en el panel con `source = 'ingest'` y estado `Estimado` (es una
-previsión, no un resultado de entrega confirmado). Si `DATABASE_URL` no está
-configurada, `/ingest` sigue respondiendo pero `shipment_id` es `null` y no se
-guarda nada; en Compose la variable siempre está disponible.
+previsión, no un resultado de entrega confirmado). La API requiere una URL
+PostgreSQL válida para arrancar y cada ingesta guarda el pedido y su predicción.
 
 La respuesta indica `delay_risk` como aviso preventivo cuando la probabilidad
 alcanza el umbral configurado (0.5 en el artefacto de referencia); no confirma
@@ -593,17 +619,17 @@ pasan al contenedor de la API. En local, expórtalas en la terminal.
 
 ## Dashboard
 
-El dashboard comprueba la disponibilidad de la API y, cuando `DATABASE_URL`
-está configurada, consulta el histórico de PostgreSQL. Si la base de datos no
-está disponible, usa los datos de ejemplo para poder arrancar en local y en las
-pruebas.
+El dashboard requiere `DATABASE_URL` para PostgreSQL, inicializa sus tablas de
+estado y consulta el histórico. Cuando no puede cargar pedidos, puede mostrar
+datos de ejemplo; para guardar alertas y filtros necesita una conexión
+disponible a PostgreSQL.
 
 - Filtros laterales por rango de fechas, nivel de riesgo, región y búsqueda por
   identificador o estado.
 - Indicadores operativos, mapa, gráfico de riesgo por región y comparación entre
   periodos.
 - Gestión de alertas preventivas (asignación, notas y transiciones) y vistas de
-  filtros guardadas, persistidas en un SQLite local.
+  filtros guardadas, persistidas en PostgreSQL junto con los pedidos.
 - Un formulario de simulación que envía un pedido real a `/predict` y muestra
   la probabilidad, el umbral y el nivel de riesgo devueltos por la API.
 - Una tabla de envíos recientes afectada por los filtros, con exportación a CSV
@@ -611,14 +637,13 @@ pruebas.
 
 La documentación interactiva de la API está disponible en
 `http://127.0.0.1:8000/docs`. Para ejecutar el panel en local, instala
-`environment/requirements-dashboard.txt` y usa
-`streamlit run src/dashboard/app.py`. Las consultas del dashboard se prueban con
-SQLite en memoria (`tests/test_dashboard_db.py`), así que no hace falta levantar
-PostgreSQL para pasar la suite.
+`environment/requirements-dashboard.txt`, configura `DATABASE_URL` para
+PostgreSQL y usa `streamlit run src/dashboard/app.py`. La suite también usa
+PostgreSQL, mediante un esquema temporal aislado por prueba.
 
-El formulario de simulación ejecuta inferencia real contra la API. Las alertas y
-vistas guardadas no se sincronizan entre usuarios: viven en el SQLite local
-indicado por `DASHBOARD_DB_PATH`.
+El formulario de simulación ejecuta inferencia real contra la API. Los pedidos,
+las alertas, su historial y los filtros guardados comparten PostgreSQL y se
+sincronizan entre las instancias del dashboard que usan la misma base de datos.
 Docker Compose levanta tres servicios: `api` (FastAPI), `dashboard` (Streamlit) y
 `db` (PostgreSQL 16). El panel comprueba la API y consulta el histórico de
 pedidos directamente en PostgreSQL mediante la red interna de Compose; los datos
@@ -633,9 +658,9 @@ docker compose up --build
 ```
 
 La API queda disponible en `http://localhost:8000` y el dashboard en
-`http://localhost:8501`. PostgreSQL **no publica puerto en el host**: se accede
-por la red interna de Compose o con `docker compose exec db psql ...`. Compose
-exige `POSTGRES_DB`, `POSTGRES_USER` y `POSTGRES_PASSWORD` en `.env` (sin valores
+`http://localhost:8501`. PostgreSQL se publica solo en `127.0.0.1` usando el
+puerto `POSTGRES_PORT` (por defecto 5432). Compose exige `POSTGRES_DB`,
+`POSTGRES_USER` y `POSTGRES_PASSWORD` en `.env` (sin valores
 por defecto versionados) y espera a que `api` y `db` superen sus *healthchecks*
 antes de iniciar el panel. Los puertos del host se cambian con `API_PORT` y
 `DASHBOARD_PORT`.
@@ -676,9 +701,8 @@ Variables relacionadas:
 - `DATABASE_URL`: la usan tanto la API como Streamlit cuando se ejecutan fuera
   de Docker. Compose la construye a partir de las variables anteriores usando el
   host `db`.
-- No hay puerto de BD publicado por defecto. Para usar un cliente gráfico,
-  descomenta temporalmente el bloque `ports` del servicio `db` en
-  `docker-compose.yml` y apunta el cliente a `localhost:5432`.
+- PostgreSQL se expone únicamente en la interfaz local. Usa `POSTGRES_PORT`
+  para elegir otro puerto si el 5432 ya está ocupado.
 
 Consultas útiles (ajusta usuario y base de datos si cambiaste los valores):
 
@@ -699,16 +723,13 @@ curl -sS -X POST http://localhost:8000/ingest \
 ```
 
 El dashboard muestra el número de pedidos y el rango de fechas leídos de
-PostgreSQL, aplica los filtros en SQL y muestra un estado vacío explícito si la
-conexión falla. Los pedidos registrados por `/ingest` aparecen junto a la semilla
-en cuanto se actualiza la vista. Las coordenadas del mapa vienen de la tabla
-`regions`, no del código. Si `DATABASE_URL` no está disponible, el panel usa los
-datos de ejemplo como respaldo.
+PostgreSQL, aplica los filtros en SQL y muestra un estado vacío explícito si no
+hay pedidos. Los pedidos registrados por `/ingest` aparecen junto a la semilla
+al actualizar la vista. Las coordenadas del mapa vienen de la tabla `regions`.
 
-Las alertas y las vistas de filtros guardadas se persisten en el SQLite local
-indicado por `DASHBOARD_DB_PATH` (en Compose, `/persistent/dashboard.sqlite3`).
-Ese almacenamiento es independiente de PostgreSQL y no se sincroniza entre
-usuarios.
+Los pedidos, las predicciones, las alertas, su historial y las vistas guardadas
+se almacenan en PostgreSQL. El dashboard crea sus tablas de estado de forma
+idempotente al arrancar. No se configura ningún otro almacén persistente.
 
 ## Flujo de trabajo
 

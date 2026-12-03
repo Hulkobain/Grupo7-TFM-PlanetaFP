@@ -1,9 +1,10 @@
-"""Esquema SQL equivalente al de PostgreSQL para probar las consultas sin BD."""
+"""Esquema de prueba para las tablas operativas de PostgreSQL."""
 
 from __future__ import annotations
 
 from sqlalchemy import (
     Boolean,
+    BigInteger,
     Column,
     DateTime,
     Float,
@@ -13,10 +14,7 @@ from sqlalchemy import (
     String,
     Table,
     Text,
-    create_engine,
 )
-from sqlalchemy.engine import Engine
-from sqlalchemy.pool import StaticPool
 
 metadata = MetaData()
 
@@ -42,7 +40,7 @@ shipments = Table(
 order_items = Table(
     "order_items",
     metadata,
-    Column("item_id", Integer, primary_key=True),
+    Column("item_id", BigInteger, primary_key=True),
     Column("shipment_id", String(50), nullable=False),
     Column("product_category_id", Integer, nullable=False),
     Column("product_price", Numeric(12, 2), nullable=False),
@@ -57,14 +55,3 @@ regions = Table(
     Column("latitude", Float, nullable=False),
     Column("longitude", Float, nullable=False),
 )
-
-
-def create_test_engine() -> Engine:
-    """Devuelve un engine SQLite en memoria con el esquema de pedidos creado."""
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    metadata.create_all(engine)
-    return engine

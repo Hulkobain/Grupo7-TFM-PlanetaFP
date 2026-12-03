@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 import src.api.main as api_main
 from src.api.main import app
 from src.api.schemas import PredictionResponse
+from tests.db_support import metadata
 
 
 SHIPMENT = {
@@ -30,6 +31,20 @@ SHIPMENT = {
         },
     ],
 }
+
+
+@pytest.fixture(autouse=True)
+def configure_postgresql(monkeypatch, postgres_engine) -> None:
+    metadata.create_all(postgres_engine)
+    monkeypatch.setattr(
+        api_main,
+        "create_db_engine",
+        lambda _: postgres_engine,
+    )
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        postgres_engine.url.render_as_string(hide_password=False),
+    )
 
 
 class StubInferenceService:
@@ -135,7 +150,7 @@ def test_inference_endpoints_send_webhook_when_threshold_is_exceeded(
         StubInferenceService(),
         transport,
     ) as client:
-        response = client.post("/ingest", json=SHIPMENT)
+        response = client.post(endpoint, json=SHIPMENT)
 
     assert response.status_code == 200
     assert len(requests) == 1

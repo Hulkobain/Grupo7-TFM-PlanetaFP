@@ -1,19 +1,83 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from collections.abc import Mapping, Sequence
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from pathlib import Path
 from typing import Literal
 
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    insert,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.engine import Connection, Engine
 from src.dashboard.filters import DemoShipment
 
 AlertStatus = Literal["Pendiente", "Asignada", "En curso", "Resuelta"]
 FILTER_KEYS = {"start_date", "end_date", "risk", "region", "search"}
 RISK_FILTERS = {"Todos", "Alto", "Medio", "Bajo"}
+metadata = MetaData()
+
+operational_alerts = Table(
+    "operational_alerts",
+    metadata,
+    Column("shipment_id", String(50), primary_key=True),
+    Column("region", String(100), nullable=False),
+    Column("probability", Float, nullable=False),
+    Column("status", String(20), nullable=False),
+    Column("assignee", String(100), nullable=False, default=""),
+    Column("created_at", String(40), nullable=False),
+    Column("updated_at", String(40), nullable=False),
+    Column("acknowledged_at", String(40)),
+    Column("resolved_at", String(40)),
+    CheckConstraint(
+        "probability >= 0 AND probability <= 1",
+        name="ck_alert_probability",
+    ),
+    CheckConstraint(
+        "status IN ('Pendiente', 'Asignada', 'En curso', 'Resuelta')",
+        name="ck_alert_status",
+    ),
+)
+Index("idx_operational_alerts_status", operational_alerts.c.status)
+
+alert_events = Table(
+    "alert_events",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column(
+        "shipment_id",
+        String(50),
+        ForeignKey("operational_alerts.shipment_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("action", String(100), nullable=False),
+    Column("actor", String(100), nullable=False),
+    Column("note", Text, nullable=False, default=""),
+    Column("created_at", String(40), nullable=False),
+)
+Index("idx_alert_events_by_shipment", alert_events.c.shipment_id, alert_events.c.id)
+
+filter_presets = Table(
+    "filter_presets",
+    metadata,
+    Column("name", String(50), primary_key=True),
+    Column("filters_json", Text, nullable=False),
+    Column("created_at", String(40), nullable=False),
+    Column("updated_at", String(40), nullable=False),
+)
 
 
 @dataclass(frozen=True)
@@ -44,151 +108,114 @@ class FilterPreset:
     updated_at: str
 
 
-def _connect(database_path: Path) -> sqlite3.Connection:
-    database_path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(database_path, timeout=10)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    return connection
-
-
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def initialize_store(database_path: Path) -> None:
-    with closing(_connect(database_path)) as connection, connection:
-        connection.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS operational_alerts (
-                shipment_id TEXT PRIMARY KEY,
-                region TEXT NOT NULL,
-                probability REAL NOT NULL CHECK(probability >= 0 AND probability <= 1),
-                status TEXT NOT NULL CHECK(
-                    status IN ('Pendiente', 'Asignada', 'En curso', 'Resuelta')
-                ),
-                assignee TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                acknowledged_at TEXT,
-                resolved_at TEXT
-            );
-            CREATE TABLE IF NOT EXISTS alert_events (
-                id INTEGER PRIMARY KEY,
-                shipment_id TEXT NOT NULL REFERENCES operational_alerts(shipment_id)
-                    ON DELETE CASCADE,
-                action TEXT NOT NULL,
-                actor TEXT NOT NULL,
-                note TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS alert_events_by_shipment
-                ON alert_events(shipment_id, id DESC);
-            CREATE TABLE IF NOT EXISTS filter_presets (
-                name TEXT PRIMARY KEY,
-                filters_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-            """
-        )
+def _require_postgresql(engine: Engine) -> None:
+    if engine.dialect.name != "postgresql":
+        raise ValueError("El almacenamiento del dashboard requiere PostgreSQL.")
+
+
+def initialize_store(engine: Engine) -> None:
+    _require_postgresql(engine)
+    metadata.create_all(engine)
 
 
 def sync_alerts(
     shipments: Sequence[DemoShipment],
     threshold: float,
-    database_path: Path,
+    engine: Engine,
 ) -> None:
+    _require_postgresql(engine)
     if not 0 <= threshold <= 1:
         raise ValueError("El umbral debe estar entre 0 y 1")
     timestamp = _timestamp()
-    with closing(_connect(database_path)) as connection, connection:
+    with engine.begin() as connection:
         for shipment in shipments:
-            if shipment["probability"] < threshold:
+            probability = float(shipment["probability"])
+            if probability < threshold:
                 continue
-            connection.execute(
-                """
-                INSERT INTO operational_alerts (
-                    shipment_id, region, probability, status, created_at, updated_at
-                ) VALUES (?, ?, ?, 'Pendiente', ?, ?)
-                ON CONFLICT(shipment_id) DO UPDATE SET
-                    region = excluded.region,
-                    probability = excluded.probability
-                """,
-                (
-                    shipment["shipment_id"],
-                    shipment["region"],
-                    shipment["probability"],
-                    timestamp,
-                    timestamp,
-                ),
+            values = {
+                "shipment_id": shipment["shipment_id"],
+                "region": shipment["region"],
+                "probability": probability,
+                "status": "Pendiente",
+                "assignee": "",
+                "created_at": timestamp,
+                "updated_at": timestamp,
+            }
+            statement = postgresql_insert(operational_alerts).values(**values)
+            statement = statement.on_conflict_do_update(
+                index_elements=[operational_alerts.c.shipment_id],
+                set_={
+                    "region": statement.excluded.region,
+                    "probability": statement.excluded.probability,
+                },
             )
+            connection.execute(statement)
 
 
 def get_alert_records(
     shipment_ids: Sequence[str],
-    database_path: Path,
+    engine: Engine,
 ) -> dict[str, AlertRecord]:
     if not shipment_ids:
         return {}
-    placeholders = ", ".join("?" for _ in shipment_ids)
-    with closing(_connect(database_path)) as connection:
+    with engine.connect() as connection:
         rows = connection.execute(
-            f"""
-            SELECT shipment_id, region, probability, status, assignee, created_at,
-                   updated_at, acknowledged_at, resolved_at
-            FROM operational_alerts
-            WHERE shipment_id IN ({placeholders})
-            """,
-            tuple(shipment_ids),
-        ).fetchall()
-    return {
-        row["shipment_id"]: AlertRecord(
-            shipment_id=row["shipment_id"],
-            region=row["region"],
-            probability=row["probability"],
-            status=row["status"],
-            assignee=row["assignee"],
-            created_at=row["created_at"],
-            updated_at=row["updated_at"],
-            acknowledged_at=row["acknowledged_at"],
-            resolved_at=row["resolved_at"],
-        )
-        for row in rows
-    }
+            select(operational_alerts).where(
+                operational_alerts.c.shipment_id.in_(shipment_ids)
+            )
+        ).mappings()
+        return {
+            row["shipment_id"]: AlertRecord(
+                shipment_id=row["shipment_id"],
+                region=row["region"],
+                probability=float(row["probability"]),
+                status=row["status"],
+                assignee=row["assignee"],
+                created_at=row["created_at"],
+                updated_at=row["updated_at"],
+                acknowledged_at=row["acknowledged_at"],
+                resolved_at=row["resolved_at"],
+            )
+            for row in rows
+        }
 
 
 def get_alert_history(
     shipment_id: str,
-    database_path: Path,
+    engine: Engine,
     limit: int = 20,
 ) -> list[AlertEvent]:
     if limit < 1:
         raise ValueError("El límite del historial debe ser al menos 1")
-    with closing(_connect(database_path)) as connection:
+    with engine.connect() as connection:
         rows = connection.execute(
-            """
-            SELECT action, actor, note, created_at
-            FROM alert_events
-            WHERE shipment_id = ?
-            ORDER BY id DESC
-            LIMIT ?
-            """,
-            (shipment_id, limit),
-        ).fetchall()
-    return [
-        AlertEvent(
-            action=row["action"],
-            actor=row["actor"],
-            note=row["note"],
-            created_at=row["created_at"],
-        )
-        for row in rows
-    ]
+            select(
+                alert_events.c.action,
+                alert_events.c.actor,
+                alert_events.c.note,
+                alert_events.c.created_at,
+            )
+            .where(alert_events.c.shipment_id == shipment_id)
+            .order_by(alert_events.c.id.desc())
+            .limit(limit)
+        ).mappings()
+        return [
+            AlertEvent(
+                action=row["action"],
+                actor=row["actor"],
+                note=row["note"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ]
 
 
 def _record_event(
-    connection: sqlite3.Connection,
+    connection: Connection,
     shipment_id: str,
     action: str,
     actor: str,
@@ -196,44 +223,44 @@ def _record_event(
     timestamp: str,
 ) -> None:
     connection.execute(
-        """
-        INSERT INTO alert_events (shipment_id, action, actor, note, created_at)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (shipment_id, action, actor, note, timestamp),
+        insert(alert_events).values(
+            shipment_id=shipment_id,
+            action=action,
+            actor=actor,
+            note=note,
+            created_at=timestamp,
+        )
     )
 
 
 def update_alert_assignee(
     shipment_id: str,
     assignee: str,
-    database_path: Path,
+    engine: Engine,
 ) -> None:
     assignee = assignee.strip()
     if not assignee or len(assignee) > 100:
         raise ValueError("El responsable debe tener entre 1 y 100 caracteres")
     timestamp = _timestamp()
-    with closing(_connect(database_path)) as connection, connection:
+    with engine.begin() as connection:
         row = connection.execute(
-            "SELECT status FROM operational_alerts WHERE shipment_id = ?",
-            (shipment_id,),
-        ).fetchone()
+            select(operational_alerts.c.status).where(
+                operational_alerts.c.shipment_id == shipment_id
+            )
+        ).first()
         if row is None:
             raise KeyError(f"No existe la alerta {shipment_id}")
-        status = "Asignada" if row["status"] == "Pendiente" else row["status"]
+        status = "Asignada" if row.status == "Pendiente" else row.status
         connection.execute(
-            """
-            UPDATE operational_alerts
-            SET assignee = ?, status = ?, updated_at = ?
-            WHERE shipment_id = ?
-            """,
-            (assignee, status, timestamp, shipment_id),
+            update(operational_alerts)
+            .where(operational_alerts.c.shipment_id == shipment_id)
+            .values(assignee=assignee, status=status, updated_at=timestamp)
         )
         _record_event(
             connection,
             shipment_id,
             "Responsable actualizado",
-            "Operador local",
+            "Operador",
             f"Responsable: {assignee}",
             timestamp,
         )
@@ -242,28 +269,25 @@ def update_alert_assignee(
 def add_alert_note(
     shipment_id: str,
     note: str,
-    database_path: Path,
+    engine: Engine,
 ) -> None:
     note = note.strip()
     if not note or len(note) > 1000:
         raise ValueError("La nota debe tener entre 1 y 1000 caracteres")
     timestamp = _timestamp()
-    with closing(_connect(database_path)) as connection, connection:
-        cursor = connection.execute(
-            """
-            UPDATE operational_alerts
-            SET updated_at = ?
-            WHERE shipment_id = ?
-            """,
-            (timestamp, shipment_id),
+    with engine.begin() as connection:
+        result = connection.execute(
+            update(operational_alerts)
+            .where(operational_alerts.c.shipment_id == shipment_id)
+            .values(updated_at=timestamp)
         )
-        if cursor.rowcount == 0:
+        if result.rowcount == 0:
             raise KeyError(f"No existe la alerta {shipment_id}")
         _record_event(
             connection,
             shipment_id,
             "Nota añadida",
-            "Operador local",
+            "Operador",
             note,
             timestamp,
         )
@@ -273,26 +297,25 @@ def transition_alert(
     shipment_id: str,
     action: Literal["acknowledge", "resolve", "reopen"],
     note: str,
-    database_path: Path,
+    engine: Engine,
 ) -> None:
     note = note.strip()
     if len(note) > 1000:
         raise ValueError("La nota no puede superar los 1000 caracteres")
     timestamp = _timestamp()
-    with closing(_connect(database_path)) as connection, connection:
+    with engine.begin() as connection:
         row = connection.execute(
-            """
-            SELECT status, assignee, acknowledged_at
-            FROM operational_alerts
-            WHERE shipment_id = ?
-            """,
-            (shipment_id,),
-        ).fetchone()
+            select(
+                operational_alerts.c.status,
+                operational_alerts.c.assignee,
+                operational_alerts.c.acknowledged_at,
+            ).where(operational_alerts.c.shipment_id == shipment_id)
+        ).first()
         if row is None:
             raise KeyError(f"No existe la alerta {shipment_id}")
 
-        status = row["status"]
-        acknowledged_at = row["acknowledged_at"]
+        status = row.status
+        acknowledged_at = row.acknowledged_at
         if action == "acknowledge":
             if status == "Resuelta":
                 raise ValueError("Reabre la alerta antes de reconocerla")
@@ -310,7 +333,7 @@ def transition_alert(
             if status != "Resuelta":
                 raise ValueError("Solo se puede reabrir una alerta resuelta")
             new_status = "En curso" if acknowledged_at else (
-                "Asignada" if row["assignee"] else "Pendiente"
+                "Asignada" if row.assignee else "Pendiente"
             )
             resolved_at = None
             event_action = "Alerta reabierta"
@@ -318,18 +341,20 @@ def transition_alert(
             raise ValueError(f"Acción de alerta no admitida: {action}")
 
         connection.execute(
-            """
-            UPDATE operational_alerts
-            SET status = ?, updated_at = ?, acknowledged_at = ?, resolved_at = ?
-            WHERE shipment_id = ?
-            """,
-            (new_status, timestamp, acknowledged_at, resolved_at, shipment_id),
+            update(operational_alerts)
+            .where(operational_alerts.c.shipment_id == shipment_id)
+            .values(
+                status=new_status,
+                updated_at=timestamp,
+                acknowledged_at=acknowledged_at,
+                resolved_at=resolved_at,
+            )
         )
         _record_event(
             connection,
             shipment_id,
             event_action,
-            "Operador local",
+            "Operador",
             note,
             timestamp,
         )
@@ -360,61 +385,72 @@ def _validate_filter_payload(filters: Mapping[str, str]) -> dict[str, str]:
 def save_filter_preset(
     name: str,
     filters: Mapping[str, str],
-    database_path: Path,
+    engine: Engine,
 ) -> None:
     name = name.strip()
     if not name or len(name) > 50:
         raise ValueError("El nombre debe tener entre 1 y 50 caracteres")
     payload = _validate_filter_payload(filters)
     timestamp = _timestamp()
-    with closing(_connect(database_path)) as connection, connection:
-        connection.execute(
-            """
-            INSERT INTO filter_presets (name, filters_json, created_at, updated_at)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(name) DO UPDATE SET
-                filters_json = excluded.filters_json,
-                updated_at = excluded.updated_at
-            """,
-            (
-                name,
-                json.dumps(payload, ensure_ascii=False, sort_keys=True),
-                timestamp,
-                timestamp,
-            ),
-        )
+    with engine.begin() as connection:
+        existing = connection.execute(
+            select(filter_presets.c.name, filter_presets.c.created_at).where(
+                filter_presets.c.name == name
+            )
+        ).first()
+        values = {
+            "filters_json": json.dumps(payload, ensure_ascii=False, sort_keys=True),
+            "updated_at": timestamp,
+        }
+        if existing:
+            connection.execute(
+                update(filter_presets)
+                .where(filter_presets.c.name == name)
+                .values(**values)
+            )
+        else:
+            connection.execute(
+                insert(filter_presets).values(
+                    name=name,
+                    created_at=timestamp,
+                    **values,
+                )
+            )
 
 
-def list_filter_presets(database_path: Path) -> list[FilterPreset]:
-    with closing(_connect(database_path)) as connection:
+def list_filter_presets(engine: Engine) -> list[FilterPreset]:
+    with engine.connect() as connection:
         rows = connection.execute(
-            "SELECT name, filters_json, updated_at FROM filter_presets ORDER BY name"
-        ).fetchall()
-    presets = []
-    for row in rows:
-        filters = json.loads(row["filters_json"])
-        if not isinstance(filters, dict) or not all(
-            isinstance(key, str) and isinstance(value, str)
-            for key, value in filters.items()
-        ):
-            raise ValueError(
-                f"La vista guardada {row['name']} tiene un formato no válido"
+            select(
+                filter_presets.c.name,
+                filter_presets.c.filters_json,
+                filter_presets.c.updated_at,
+            ).order_by(filter_presets.c.name)
+        ).mappings()
+        presets = []
+        for row in rows:
+            filters = json.loads(row["filters_json"])
+            if not isinstance(filters, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in filters.items()
+            ):
+                raise ValueError(
+                    f"La vista guardada {row['name']} tiene un formato no válido"
+                )
+            presets.append(
+                FilterPreset(
+                    name=row["name"],
+                    filters=_validate_filter_payload(filters),
+                    updated_at=row["updated_at"],
+                )
             )
-        presets.append(
-            FilterPreset(
-                name=row["name"],
-                filters=_validate_filter_payload(filters),
-                updated_at=row["updated_at"],
-            )
-        )
-    return presets
+        return presets
 
 
-def delete_filter_preset(name: str, database_path: Path) -> None:
-    with closing(_connect(database_path)) as connection, connection:
-        cursor = connection.execute(
-            "DELETE FROM filter_presets WHERE name = ?",
-            (name,),
+def delete_filter_preset(name: str, engine: Engine) -> None:
+    with engine.begin() as connection:
+        result = connection.execute(
+            filter_presets.delete().where(filter_presets.c.name == name)
         )
-        if cursor.rowcount == 0:
+        if result.rowcount == 0:
             raise KeyError(f"No existe la vista guardada {name}")

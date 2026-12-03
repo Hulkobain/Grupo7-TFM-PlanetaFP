@@ -8,10 +8,8 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./docker/db/init:/docker-entrypoint-initdb.d:ro
-    # Sin puerto publicado: el dashboard accede por la red interna de Compose.
-    # Para usar un cliente en el host, descomenta temporalmente:
-    # ports:
-    #   - "127.0.0.1:5432:5432"
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test:
         - CMD-SHELL
@@ -57,9 +55,6 @@ services:
     environment:
       API_BASE_URL: http://api:8000
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?Define POSTGRES_USER en tu .env}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en tu .env}@db:5432/${POSTGRES_DB:?Define POSTGRES_DB en tu .env}
-      DASHBOARD_DB_PATH: /persistent/dashboard.sqlite3
-    volumes:
-      - dashboard-data:/persistent
     ports:
       - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
     depends_on:
@@ -81,4 +76,3 @@ services:
 
 volumes:
   pgdata:
-  dashboard-data:
