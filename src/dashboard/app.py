@@ -227,7 +227,15 @@ st.set_page_config(
     layout="wide",
 )
 
-initialize_store(db_engine)
+try:
+    initialize_store(db_engine)
+except SQLAlchemyError:
+    st.error(
+        "No se pudo inicializar el almacenamiento del dashboard en PostgreSQL. "
+        "Revisa DATABASE_URL y que la base de datos esté levantada.",
+        icon=":material/database:",
+    )
+    st.stop()
 
 
 @st.cache_data(ttl=15, max_entries=4, show_spinner=False)

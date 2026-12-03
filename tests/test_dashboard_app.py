@@ -5,10 +5,12 @@ from collections.abc import Iterator
 
 import pytest
 import streamlit as st
+from sqlalchemy.exc import SQLAlchemyError
 from streamlit.testing.v1 import AppTest
 
 from src.dashboard import api_client
 from src.db.client import create_db_engine
+from src.dashboard import storage
 from src.dashboard.storage import (
     get_alert_history,
     get_alert_records,
@@ -26,6 +28,21 @@ def isolate_dashboard_store(monkeypatch, postgres_engine) -> Iterator[None]:
     )
     yield
     st.cache_resource.clear()
+
+
+def test_dashboard_reports_unreachable_store(monkeypatch) -> None:
+    def fail_initialize(engine) -> None:
+        raise SQLAlchemyError("conexión no disponible")
+
+    monkeypatch.setattr(storage, "initialize_store", fail_initialize)
+
+    app = AppTest.from_file(str(APP_FILE)).run()
+
+    assert not app.exception
+    assert any(
+        "No se pudo inicializar el almacenamiento" in error.value
+        for error in app.error
+    )
 
 
 def _mock_dashboard_api(monkeypatch) -> list[tuple[str, dict[str, object]]]:

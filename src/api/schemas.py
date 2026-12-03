@@ -103,5 +103,5 @@ class IngestResponse(BaseModel):
     prediction: PredictionResponse
     shipment_id: str | None = Field(
         default=None,
-        description="Identificador asignado al guardar el pedido; null si la base de datos no está configurada.",
+        description="Identificador asignado al guardar el pedido.",
     )
