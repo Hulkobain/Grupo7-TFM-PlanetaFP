@@ -550,7 +550,7 @@ with status_column.container(border=True):
         st.rerun()
     st.link_button(
         "Documentación API",
-        f"{API_BASE_URL}/docs",
+        "http://127.0.0.1:8000/docs",
         icon=":material/open_in_new:",
         width="stretch",
     )
