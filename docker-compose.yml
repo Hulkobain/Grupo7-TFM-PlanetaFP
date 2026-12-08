@@ -1,16 +1,44 @@
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Define POSTGRES_DB en tu .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Define POSTGRES_USER en tu .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en tu .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/db/init:/docker-entrypoint-initdb.d:ro
+    # Publicado solo en loopback: la API y el dashboard acceden por la red
+    # interna de Compose (`db:5432`); el mapeo sirve para clientes del host
+    # (TablePlus, DBeaver, psql) sin exponer la base de datos a la LAN.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U ${POSTGRES_USER:?Define POSTGRES_USER en tu .env} -d ${POSTGRES_DB:?Define POSTGRES_DB en tu .env}
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
   api:
     build:
       context: .
       target: api
     environment:
       MODEL_ARTIFACT_DIR: /app/src/ml/artifacts
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?Define POSTGRES_USER en tu .env}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en tu .env}@db:5432/${POSTGRES_DB:?Define POSTGRES_DB en tu .env}
       WEBHOOK_URL: ${WEBHOOK_URL:-}
       WEBHOOK_MAX_ATTEMPTS: ${WEBHOOK_MAX_ATTEMPTS:-3}
     volumes:
       - ${MODEL_ARTIFACT_HOST_DIR:-./src/ml/artifacts}:/app/src/ml/artifacts:ro
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
     healthcheck:
       test:
         - CMD
@@ -29,10 +57,13 @@ services:
       target: dashboard
     environment:
       API_BASE_URL: http://api:8000
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?Define POSTGRES_USER en tu .env}:${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD en tu .env}@db:5432/${POSTGRES_DB:?Define POSTGRES_DB en tu .env}
     ports:
       - "127.0.0.1:${DASHBOARD_PORT:-8501}:8501"
     depends_on:
       api:
+        condition: service_healthy
+      db:
         condition: service_healthy
     healthcheck:
       test:
@@ -45,3 +76,6 @@ services:
       retries: 5
       start_period: 15s
     restart: unless-stopped
+
+volumes:
+  pgdata:

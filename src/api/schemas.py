@@ -56,6 +56,17 @@ class ShipmentFeatures(BaseModel):
     )
 
 
+class FeatureContribution(BaseModel):
+    feature: NonEmptyString
+    contribution: float = Field(
+        allow_inf_nan=False,
+        description=(
+            "Contribución SHAP al margen del modelo (escala log-odds); "
+            "no es un porcentaje ni una relación causal."
+        ),
+    )
+
+
 class HealthResponse(BaseModel):
     status: str
 
@@ -77,9 +88,20 @@ class PredictionResponse(BaseModel):
     interpretation: Literal[
         "Aviso preventivo, no confirmación de que el pedido vaya a retrasarse."
     ] = "Aviso preventivo, no confirmación de que el pedido vaya a retrasarse."
+    feature_contributions: list[FeatureContribution] | None = Field(
+        default=None,
+        description=(
+            "Hasta cinco contribuciones SHAP de mayor magnitud, ordenadas por "
+            "influencia absoluta. Un valor positivo eleva el margen estimado."
+        ),
+    )
 
 
 class IngestResponse(BaseModel):
     status: str
     shipment: ShipmentFeatures
     prediction: PredictionResponse
+    shipment_id: str | None = Field(
+        default=None,
+        description="Identificador asignado al guardar el pedido.",
+    )

@@ -1,6 +1,6 @@
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -119,15 +119,31 @@ def generate_demo_prediction(shipment: dict[str, Any]) -> dict[str, Any]:
     region = shipment.get("order_region", "Norte")
     market = shipment.get("market", "Europe")
 
-    score = 0.2
-    score += min(0.35, total_quantity * 0.03)
-    score += min(0.25, total_price / 5000.0 * 0.08)
-    score += min(0.15, discount_rate / 100.0)
+    rule_contributions = [
+        {"factor": "Punto de partida demostrativo", "score_delta": 0.2},
+        {
+            "factor": "Cantidad total",
+            "score_delta": min(0.35, total_quantity * 0.03),
+        },
+        {
+            "factor": "Valor total de los productos",
+            "score_delta": min(0.25, total_price / 5000.0 * 0.08),
+        },
+        {
+            "factor": "Descuentos",
+            "score_delta": min(0.15, discount_rate / 100.0),
+        },
+    ]
     if region in {"Sur", "Latam"}:
-        score += 0.12
+        rule_contributions.append(
+            {"factor": "Región seleccionada", "score_delta": 0.12}
+        )
     if market in {"Europe", "North America"}:
-        score += 0.05
+        rule_contributions.append(
+            {"factor": "Mercado seleccionado", "score_delta": 0.05}
+        )
 
+    score = sum(item["score_delta"] for item in rule_contributions)
     probability = min(0.96, max(0.09, round(score, 3)))
     risk_level = "Alto" if probability >= 0.65 else "Medio" if probability >= 0.4 else "Bajo"
 
@@ -137,7 +153,15 @@ def generate_demo_prediction(shipment: dict[str, Any]) -> dict[str, Any]:
         "risk_level": risk_level,
         "status": "demo_preview",
         "message": "Vista local de prueba del frontend. Conecta el backend cuando exista el modelo real.",
-        "timestamp": datetime.utcnow().isoformat(timespec="seconds") + "Z",
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "explanation": {
+            "method": "Reglas de demostración",
+            "note": (
+                "Incrementos de score previos a los límites; no son atribuciones "
+                "SHAP ni explicaciones de un modelo entrenado."
+            ),
+            "factors": rule_contributions,
+        },
     }
 
 

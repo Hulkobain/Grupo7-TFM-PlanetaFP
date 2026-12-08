@@ -2,17 +2,17 @@
 
 Torre de Control Inteligente de Logística y Cadena de Suministro B2B.
 
-Sistema B2B de analítica predictiva para anticipar retrasos en envíos desde la
-creación del pedido. Integra un modelo XGBoost, una API REST en FastAPI y un
-dashboard en Streamlit. Este README es la guía de reproducibilidad de la
-entrega: explica cómo levantar la aplicación, qué comandos están disponibles y
-cómo está organizado el repositorio.
+Sistema de analítica predictiva que anticipa el riesgo de retraso de un envío
+desde la creación del pedido. Integra un modelo XGBoost, una API REST en
+FastAPI, un dashboard en Streamlit y PostgreSQL. El repositorio versiona el
+modelo de referencia, por lo que la aplicación se levanta sin reentrenar ni
+descargar el dataset.
 
 ## Objetivo
 
-Predecir el riesgo de retraso de un envío desde la creación del pedido para que
-los ERP/WMS y los gestores de tráfico puedan actuar antes del despacho. La
-predicción se expone mediante una API y un dashboard.
+Que los ERP/WMS y los equipos de tráfico puedan priorizar pedidos antes del
+despacho. La predicción se expone por API y dashboard; el aviso es preventivo y
+no confirma un retraso.
 
 ## Miembros
 
@@ -20,80 +20,82 @@ predicción se expone mediante una API y un dashboard.
 - Raúl Romero Montoro
 - Raúl Rincón Ortiz
 
+## Stack
+
+| Capa | Tecnología | Función |
+| --- | --- | --- |
+| API | FastAPI + Pydantic v2 | Validación, inferencia y webhooks. |
+| Modelo | XGBoost (`binary:logistic`) | Probabilidad de retraso por pedido. |
+| Dashboard | Streamlit + Altair + Folium | Torre de control, filtros, mapa y alertas. |
+| Persistencia | PostgreSQL 16 | Pedidos, líneas, predicciones, alertas y filtros guardados. |
+| Despliegue | Docker Compose | API, dashboard y base de datos con healthchecks. |
+
 ## Requisitos previos
 
 | Herramienta | Versión de referencia | Uso |
 | --- | --- | --- |
-| Git | 2.30 o superior | Clonar el repositorio y cambiar al *tag* de entrega. |
-| Docker Desktop | 24.0 o superior, con Docker Compose v2.20 o superior | Opción recomendada para levantar la aplicación completa. |
-| Python | 3.10 | Solo si se ejecuta sin Docker. La imagen Docker usa `python:3.10-slim`. |
-| Acceso a Kaggle | Opcional | Solo para descargar el dataset y reentrenar. El dataset es público. |
+| Git | 2.30 o superior | Clonar el repositorio y, si aplica, cambiar al *tag* de entrega. |
+| Docker Desktop | 24.0 o superior, con Docker Compose v2.20 o superior | Opción recomendada. |
+| Python | 3.10 | Solo para ejecución local o reentrenamiento. La imagen usa `python:3.10-slim`. |
+| Acceso a Kaggle | Opcional | Solo para descargar el dataset y reentrenar. |
 
-Todos los comandos de esta guía se ejecutan desde la raíz del repositorio.
-En Windows, sustituye `cp` por `Copy-Item` y la activación de PowerShell se
-indica en cada caso. Las dependencias de Python están acotadas por rangos
-compatibles en `environment/requirements*.txt`; la vía Docker fija Python 3.10
-y es la referencia para reproducir la entrega.
+Todos los comandos se ejecutan desde la raíz del repositorio. En Windows,
+sustituye `cp` por `Copy-Item` y usa PowerShell para activar el entorno.
+Las dependencias están acotadas por rangos en `environment/requirements*.txt`;
+Docker fija Python 3.10 y es la vía de referencia para la entrega.
 
-## Reproducibilidad de la aplicación
-
-El repositorio versiona el modelo de referencia (`delay_risk_xgb.json`) y su
-metadata (`model_metadata.json`). Por eso la API puede predecir sin reentrenar y
-sin descargar el dataset. Los datos crudos y el Parquet limpio no son necesarios
-para servir la aplicación.
-
-### Opción recomendada: Docker Compose
-
-Desde un clon limpio:
+## Inicio rápido con Docker
 
 ```bash
 git clone https://github.com/Hulkobain/Grupo7-TFM-PlanetaFP.git
 cd Grupo7-TFM-PlanetaFP
-git checkout v1.0.0-nf3   # tag de la entrega NF3 (o el tag vigente)
+# El clon queda en la rama de entrega (main). Para una versión etiquetada:
+# git checkout <tag>
 cp .env.example .env
+# edita .env y define POSTGRES_PASSWORD
 docker compose up --build -d
 docker compose ps
 ```
 
-En Windows PowerShell, el paso de configuración es:
+En Windows PowerShell:
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Qué hace Compose:
-
-- Construye dos objetivos independientes del `Dockerfile` (`api` y `dashboard`)
-  sobre `python:3.10-slim`.
-- Monta `src/ml/artifacts/` en solo lectura dentro de la API, de modo que el
-  artefacto versionado queda disponible en `/app/src/ml/artifacts`.
-- Espera a que la API supere su *healthcheck* antes de iniciar el dashboard.
-- Conecta el dashboard con la API mediante la red interna de Compose
-  (`http://api:8000`).
-- No copia `data/` ni `tests/` dentro de las imágenes.
-
-Servicios disponibles:
+Compose levanta `db` (PostgreSQL 16), `api` (FastAPI) y `dashboard`
+(Streamlit), construye los objetivos `api` y `dashboard` del `Dockerfile`,
+inicializa PostgreSQL con `docker/db/init/`, monta `src/ml/artifacts/` en solo
+lectura y espera a que API y base de datos superen sus *healthchecks*. El
+dashboard usa la red interna (`http://api:8000`, `db:5432`); todos los puertos
+publicados se enlazan a `127.0.0.1`, no a la LAN. Ambos objetivos comparten
+`src/db/client.py` e instalan SQLAlchemy y psycopg: la API persiste pedidos y el
+dashboard lee pedidos y escribe alertas, historial y vistas. `data/` y `tests/`
+no entran en las imágenes.
 
 | Servicio | URL |
 | --- | --- |
 | Dashboard Streamlit | <http://localhost:8501> |
-| Documentación interactiva de la API (Swagger UI) | <http://localhost:8000/docs> |
+| Swagger UI | <http://localhost:8000/docs> |
 | Healthcheck de la API | <http://localhost:8000/health> |
 
 Operación habitual:
 
 ```bash
-docker compose logs -f api          # ver logs de la API
-docker compose logs -f dashboard    # ver logs del dashboard
-docker compose down                 # detener y eliminar los contenedores
-docker compose up --build -d        # reconstruir y volver a levantar
+docker compose logs -f api
+docker compose logs -f dashboard
+docker compose down                 # conserva el volumen pgdata
+docker compose down -v              # borra la base y recarga la semilla
+docker compose up --build -d
 ```
 
-Los puertos del host se pueden cambiar en `.env` con `API_PORT` y
-`DASHBOARD_PORT`. El directorio de artefactos montado se puede cambiar con
-`MODEL_ARTIFACT_HOST_DIR`.
+Los puertos del host se cambian en `.env` con `API_PORT`, `DASHBOARD_PORT` y
+`POSTGRES_PORT`; el directorio de artefactos montado, con
+`MODEL_ARTIFACT_HOST_DIR`. Compose exige `POSTGRES_DB`, `POSTGRES_USER` y
+`POSTGRES_PASSWORD` definidas en `.env`; la plantilla trae base y usuario, pero
+deja la contraseña vacía.
 
-### Opción alternativa: entorno virtual local
+## Ejecución local (sin Docker)
 
 ```bash
 python -m venv .venv
@@ -111,396 +113,212 @@ python -m pip install --upgrade pip
 python -m pip install -r environment\requirements.txt
 ```
 
-`environment/requirements.txt` incluye las dependencias de API, ML, dashboard y
-pruebas. Los ficheros `requirements-api.txt`, `requirements-dashboard.txt` y
+`environment/requirements.txt` incluye API, ML, dashboard y pruebas. Los
+ficheros `requirements-api.txt`, `requirements-dashboard.txt` y
 `requirements-ml.txt` son subconjuntos por capa; para entrenar o comparar
-modelos también se puede instalar únicamente `environment/requirements-ml.txt`.
+modelos basta `environment/requirements-ml.txt`.
 
-Arranca la API en una terminal:
-
-```bash
-uvicorn src.api.main:app --reload
-```
-
-Y el dashboard en otra:
-
-```bash
-streamlit run src/dashboard/app.py
-```
-
-El dashboard usa por defecto `http://127.0.0.1:8000` para hablar con la API.
-La API y Streamlit **no cargan `.env` automáticamente**; los valores por defecto
-funcionan sin configuración. Si necesitas cambiar el webhook o las rutas,
-exporta las variables en la terminal antes de arrancar:
+La API y Streamlit **no cargan `.env` automáticamente**. Necesitan PostgreSQL
+accesible (puedes levantarlo con `docker compose up -d db` tras definir las
+`POSTGRES_*`) y las variables exportadas en la terminal. Si usas `.env`, edita
+también su `DATABASE_URL` para que la contraseña coincida con
+`POSTGRES_PASSWORD`:
 
 ```bash
 set -a
 . ./.env
 set +a
+uvicorn src.api.main:app --reload       # terminal 1
+streamlit run src/dashboard/app.py      # terminal 2
 ```
 
-En PowerShell puedes definirlas directamente, por ejemplo:
-`$env:WEBHOOK_URL = "https://example.test/alerts"`.
+En PowerShell:
 
-### Variables de entorno
-
-`.env` lo lee Docker Compose automáticamente. En ejecución local hay que
-exportarlas en la terminal.
-
-| Variable | Valor por defecto | Ámbito | Descripción |
-| --- | --- | --- | --- |
-| `MODEL_ARTIFACT_DIR` | `src/ml/artifacts` | API | Directorio que contiene `delay_risk_xgb.json` y `model_metadata.json`. En Compose se fija a `/app/src/ml/artifacts`. |
-| `WEBHOOK_URL` | Vacío | API | URL de destino de las alertas preventivas. Si está vacía, no se envían webhooks. |
-| `WEBHOOK_MAX_ATTEMPTS` | `3` | API | Número de intentos del webhook; debe ser un entero positivo. |
-| `API_BASE_URL` | `http://127.0.0.1:8000` | Dashboard | URL de la API que consume el dashboard. En Compose se fija a `http://api:8000`. |
-| `API_PORT` | `8000` | Docker Compose | Puerto del host publicado para la API. |
-| `DASHBOARD_PORT` | `8501` | Docker Compose | Puerto del host publicado para el dashboard. |
-| `MODEL_ARTIFACT_HOST_DIR` | `./src/ml/artifacts` | Docker Compose | Directorio del host que se monta en la API en solo lectura. |
-
-### Verificación rápida
-
-Comprueba la API:
-
-```bash
-curl http://localhost:8000/health
+```powershell
+$env:DATABASE_URL = "postgresql+psycopg://app:TU_PASSWORD@127.0.0.1:5432/supplychain"
+$env:WEBHOOK_URL = "https://example.test/alerts"
 ```
 
-Respuesta esperada:
-
-```json
-{"status":"ok"}
-```
-
-Prueba una predicción con el contrato real:
-
-```bash
-curl -s -X POST http://localhost:8000/predict \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "order_date": "2026-10-16T10:30:00Z",
-    "shipping_mode": "Standard Class",
-    "customer_segment": "Consumer",
-    "market": "Europe",
-    "order_region": "Western Europe",
-    "order_items": [
-      {
-        "product_category_id": 12,
-        "product_price": 49.99,
-        "order_item_quantity": 2,
-        "order_item_discount": 5.0
-      }
-    ]
-  }'
-```
-
-La respuesta incluye `delay_risk`, `delay_probability`, `threshold` e
-`interpretation`. Un `422` indica que el payload no cumple el contrato; un `503`
-indica que el artefacto del modelo no está disponible.
+El dashboard usa `http://127.0.0.1:8000` por defecto. Sin `DATABASE_URL`, ni la
+API ni el dashboard arrancan.
 
 ### Pruebas automatizadas
+
+Las pruebas de base de datos requieren PostgreSQL accesible desde el host. El
+*fixture* crea un esquema temporal aislado por prueba y lo elimina al terminar.
+`tests/conftest.py` carga el `.env` de la raíz si existe y usa
+`TEST_DATABASE_URL` o, en su defecto, `DATABASE_URL`; si ninguna está
+disponible, omite esas pruebas en lugar de fallar.
 
 ```bash
 python -m pytest
 python -m pytest tests/test_api.py::test_health_returns_ok
-python -m pytest tests/test_pipeline.py
+python -m pytest tests/test_pipeline.py        # no requiere base de datos
 ```
 
-Las pruebas se ejecutan siempre desde la raíz del repositorio, porque importan
-`src.api.*` como paquete. No hay `conftest.py` ni `pytest.ini`; pytest descubre
-`tests/test_*.py`.
+Si prefieres no depender del `.env`:
+
+```bash
+export TEST_DATABASE_URL="postgresql+psycopg://app:TU_PASSWORD@127.0.0.1:5432/supplychain"
+python -m pytest
+```
+
+`TEST_DATABASE_URL` puede ser la misma URL que `DATABASE_URL`. Si la contraseña
+contiene caracteres reservados para URL, codifícalos. Ejecuta siempre desde la
+raíz: las pruebas importan `src.api.*` como paquete.
+
+## Variables de entorno
+
+`.env` lo lee Compose automáticamente; en local hay que exportarlas.
+
+| Variable | Valor de referencia | Ámbito | Descripción |
+| --- | --- | --- | --- |
+| `MODEL_ARTIFACT_DIR` | `src/ml/artifacts` | API | Directorio con `delay_risk_xgb.json` y `model_metadata.json`. En Compose, `/app/src/ml/artifacts`. |
+| `WEBHOOK_URL` | Vacío | API | Destino de alertas preventivas. Si está vacío, no se envían. |
+| `WEBHOOK_MAX_ATTEMPTS` | `3` | API | Intentos del webhook; entero positivo. |
+| `API_BASE_URL` | `http://127.0.0.1:8000` | Dashboard | URL de la API. En Compose, `http://api:8000`. |
+| `API_PORT` | `8000` | Compose | Puerto del host para la API. |
+| `DASHBOARD_PORT` | `8501` | Compose | Puerto del host para el dashboard. |
+| `POSTGRES_PORT` | `5432` | Compose | Puerto de PostgreSQL en `127.0.0.1`. |
+| `MODEL_ARTIFACT_HOST_DIR` | `./src/ml/artifacts` | Compose | Directorio del host montado en la API. |
+| `POSTGRES_DB` | `supplychain` | PostgreSQL | Nombre de la base; debe estar definido en `.env`. |
+| `POSTGRES_USER` | `app` | PostgreSQL | Usuario; debe estar definido en `.env`. |
+| `POSTGRES_PASSWORD` | Vacío | PostgreSQL | Contraseña; obligatoria en `.env`. |
+| `DATABASE_URL` | Obligatoria | API y dashboard | URL de PostgreSQL. En local debe coincidir con `POSTGRES_*`; Compose la construye con host `db`. |
+| `TEST_DATABASE_URL` | Sin valor por defecto | Pruebas | URL PostgreSQL para el esquema temporal de pruebas; puede coincidir con `DATABASE_URL`. |
 
 ## Comandos disponibles
 
 | Comando | Qué hace | Requisitos |
 | --- | --- | --- |
-| `python -m src.data.download [--output DIR] [--force]` | Descarga los tres CSV de DataCo desde Kaggle a `data/raw/`. | `environment/requirements-ml.txt` (`kagglehub`). |
-| `python -m src.data.clean [--input CSV] [--output PARQUET] [--no-download]` | Limpia el CSV y genera el Parquet agregado por pedido. | Dependencias de ML. |
-| `python -m src.ml.train [--config YAML] [--data PARQUET] [--raw-data CSV] [--output-dir DIR] [--no-download]` | Entrena XGBoost y guarda el modelo y su metadata. | Parquet limpio o `--raw-data`; dependencias de ML. |
-| `python -m src.ml.compare [--config YAML] [--data PARQUET] [--output-dir DIR] [--report JSON]` | Compara XGBoost y LightGBM sobre el mismo *split* temporal y guarda el informe. | Parquet limpio; dependencias de ML. |
-| `python -m pytest [RUTA]` | Ejecuta la batería de pruebas. | `environment/requirements.txt`. |
-| `uvicorn src.api.main:app --reload` | Arranca la API en `http://127.0.0.1:8000`. | Dependencias de API. |
-| `streamlit run src/dashboard/app.py` | Arranca el dashboard en `http://localhost:8501`. | Dependencias de dashboard. |
-| `docker compose up --build -d` | Construye y levanta API y dashboard. | Docker Compose. |
-| `docker compose ps` | Muestra el estado de los servicios. | Docker Compose. |
-| `docker compose logs -f SERVICIO` | Sigue los logs de `api` o `dashboard`. | Docker Compose. |
-| `docker compose down` | Detiene y elimina los contenedores. | Docker Compose. |
+| `python -m src.data.download [--output DIR] [--force]` | Descarga los tres CSV de DataCo a `data/raw/`. | `requirements-ml.txt` (`kagglehub`). |
+| `python -m src.data.clean [--input CSV] [--output PARQUET] [--no-download]` | Limpia y agrega el CSV por pedido. | ML. |
+| `python -m src.ml.train [--config YAML] [--data PARQUET] [--raw-data CSV] [--output-dir DIR] [--no-download]` | Entrena XGBoost y guarda modelo y metadata. | Parquet limpio o `--raw-data`; ML. |
+| `python -m src.ml.compare [--config YAML] [--data PARQUET] [--output-dir DIR] [--report JSON]` | Compara XGBoost y LightGBM con el mismo *split*. | Parquet limpio; ML. |
+| `python -m src.ml.threshold_analysis [--config YAML] [--data PARQUET] [--thresholds ...] [--fn-cost N] [--fp-cost N] [--output JSON]` | Mide recall, precisión y coste esperado por umbral. | Modelo y Parquet; ML. |
+| `python -m pytest [RUTA]` | Ejecuta las pruebas. | `requirements.txt` y PostgreSQL para las de BD. |
+| `uvicorn src.api.main:app --reload` | API en `http://127.0.0.1:8000`. | API. |
+| `streamlit run src/dashboard/app.py` | Dashboard en `http://localhost:8501`. | Dashboard. |
+| `docker compose up --build -d` | Construye y levanta los servicios. | Docker Compose. |
+| `docker compose ps` / `logs -f SERVICIO` / `down` | Estado, logs y parada. | Docker Compose. |
 
-Cada módulo con interfaz de línea de comandos documenta sus opciones con
-`--help`, por ejemplo:
-
-```bash
-python -m src.data.download --help
-python -m src.data.clean --help
-python -m src.ml.train --help
-python -m src.ml.compare --help
-```
-
-### Flujo de datos y entrenamiento
-
-El código de entrenamiento vive en `src/ml`, separado de la API y del panel
-porque tiene un ciclo de vida distinto (entrenamiento *offline* por lotes, no
-desplegable). La imagen de API instala solo las dependencias de servicio e
-inferencia; no incluye las herramientas de entrenamiento ni de descarga de
-datos.
-
-`src/data` limpia y agrega el CSV de DataCo a nivel de pedido. `src/ml` carga el
-fichero resultante, entrena y guarda el artefacto.
-
-Flujo completo desde cero:
-
-```bash
-python -m pip install -r environment/requirements-ml.txt
-python -m src.data.download
-python -m src.data.clean
-python -m src.ml.train
-```
-
-`python -m src.data.clean` y `python -m src.ml.train --raw-data ...` descargan
-automáticamente los CSV que falten antes de limpiar; añade `--no-download` para
-desactivar esa descarga. Para limpiar y entrenar en un solo paso:
-
-```bash
-python -m src.ml.train --raw-data data/raw/DataCoSupplyChainDataset.csv
-```
-
-Para entrenar directamente desde un Parquet ya limpio:
-
-```bash
-python -m src.ml.train --data data/cleaned/orders.parquet
-```
-
-Sin `--data`, el entrenamiento usa la ruta de `data.cleaned_path` en
-`src/ml/config.yaml` (`data/cleaned/orders.parquet` por defecto). Para comparar
-con LightGBM:
-
-```bash
-python -m src.ml.compare
-```
-
-**Contrato de entrada del entrenamiento:** un fichero Parquet a nivel de pedido
-con una columna por *feature* (incluido `order_timestamp`, segundos Unix para
-ordenar temporalmente) y la columna `Late_delivery_risk` (0/1). Su ruta se
-define en `config.yaml` (`data.cleaned_path`).
-
-La limpieza valida la etiqueta y los atributos compartidos por pedido, agrega
-las líneas a una fila por `Order Id` y guarda el Parquet definido en
-`src/ml/config.yaml`. Solo conserva señales disponibles al crear el pedido:
-timestamp y componentes derivados de la fecha, modo de envío, segmento, mercado,
-región y agregados de sus artículos. Excluye identificadores, datos personales y
-variables posteriores al envío. La entrada y la salida se pueden cambiar con
-`--input` y `--output`.
-
-El entrenamiento ordena los pedidos cronológicamente y reserva los segmentos
-más recientes para validación (`validation_size`, 0.2) y prueba final
-(`test_size`, 0.2), ambos configurables en `config.yaml`. Solo el segmento de
-validación se usa para *early stopping*; las métricas se calculan una vez sobre
-el segmento de prueba, que no participa en el entrenamiento.
-
-Si ya existe un Parquet generado con una versión anterior de la limpieza,
-regénéralo con `python -m src.data.clean` antes de entrenar para incluir
-`order_timestamp`.
-
-### Modelo y artefactos
-
-El modelo principal es `XGBClassifier` con `objective: binary:logistic`, que
-produce `P(retraso) ∈ [0,1]`. `/predict` expone esa probabilidad como
-`delay_probability`; el porcentaje de riesgo es `100 × P` y `delay_risk` se
-deriva con el umbral `model.threshold` (0.5 por defecto). LightGBM se mantiene
-como modelo alternativo de comparación, no como artefacto desplegado.
-
-`src.data.clean.build_shipment_features` aplica la misma agregación y
-codificación al payload de un pedido, alineando las columnas con la lista de
-*features* del artefacto. Las categorías no vistas se rellenan con cero; si un
-grupo categórico queda vacío, se asigna la primera categoría conocida para dar
-cobertura. La API carga el modelo nativo de XGBoost y su metadata al arrancar;
-`MODEL_ARTIFACT_DIR` permite cambiar el directorio.
-
-Los artefactos se guardan en `src/ml/artifacts/`:
-
-- `delay_risk_xgb.json` (versionado): modelo en formato nativo de XGBoost,
-  portable entre versiones. Se carga con
-  `xgb.XGBClassifier().load_model(...)`.
-- `model_metadata.json` (versionado): *features*, métricas, umbral, parámetros y
-  nombres de los ficheros del modelo.
-- `delay_risk_xgb.joblib` (local, ignorado por git): el `XGBClassifier` completo
-  serializado con joblib, listo para usar desde Python/sklearn con
-  `joblib.load(...)`. La API no lo necesita.
-- `model_comparison.json` (local, ignorado por git): informe de comparación
-  XGBoost/LightGBM.
-
-FastAPI carga `delay_risk_xgb.json` y `model_metadata.json` desde ese directorio.
-Si falta alguno, la API puede arrancar y `/health` sigue comprobando el servicio,
-pero `/ingest` y `/predict` responden `503` hasta disponer de ambos. Docker monta
-`src/ml/artifacts/` en solo lectura y el artefacto versionado ya está en esa
-ruta, así que `docker compose up --build` predice sin pasos previos.
-
-Para reentrenar, ejecuta `python -m src.ml.train` y commitea el nuevo
-`delay_risk_xgb.json` junto con su `model_metadata.json`;
-`tests/test_committed_artifact.py` falla si el artefacto deja de coincidir con
-las *features* de `src/data/clean.py`. Para probar otro modelo sin tocar el repo,
-apunta `MODEL_ARTIFACT_HOST_DIR` a otra carpeta con ambos ficheros.
-
-### Comparación con LightGBM
-
-`src/ml/compare.py` entrena un `LGBMClassifier` alternativo y lo compara con
-XGBoost sobre el mismo *split* temporal, el mismo `seed` y una capacidad
-equivalente (`max_depth: 6` / `num_leaves: 63`, mismo presupuesto de árboles,
-`learning_rate`, `subsample`, `colsample_bytree` y `reg_lambda`). Ambos usan
-solo el segmento de validación para *early stopping* y se evalúan una única vez
-sobre el segmento de prueba.
-
-El comando guarda `src/ml/artifacts/model_comparison.json` con las métricas de
-cada modelo, sus hiperparámetros, el tiempo de entrenamiento/predicción y un
-veredicto. La decisión se configura en `config.yaml`:
-
-- `comparison.primary_metric` (`roc_auc` por defecto).
-- `comparison.min_improvement`: margen mínimo que debe superar LightGBM para
-  reemplazar a XGBoost (0.005 por defecto). Así se evita cambiar de modelo por
-  diferencias que puedan ser ruido.
-
-El campeón es XGBoost y el retador LightGBM. Se mantiene XGBoost salvo que
-LightGBM mejore la métrica principal al menos en `min_improvement`; el campo
-`verdict.reason` del informe deja constancia de la comparación y del tiempo de
-entrenamiento de cada alternativa.
-
-## Estructura del repositorio
-
-```text
-Grupo7-TFM-PlanetaFP/
-├── .dockerignore
-├── .env.example
-├── .gitignore
-├── Dockerfile
-├── README.md
-├── docker-compose.yml
-├── data/
-│   ├── raw/                       # CSV de Kaggle (ignorado por git)
-│   └── cleaned/                   # Parquet generado (ignorado por git)
-├── docs/
-│   ├── ACUERDO_DE_TRABAJO.md
-│   ├── Fase0_Presentacion_alineacion_viabilidad_Grupo7.pdf
-│   ├── Fase1_Grupo7.pdf
-│   ├── Fase2_Grupo7.pdf
-│   └── arquitectura.png
-├── environment/
-│   ├── requirements.txt
-│   ├── requirements-api.txt
-│   ├── requirements-dashboard.txt
-│   └── requirements-ml.txt
-├── src/
-│   ├── __init__.py
-│   ├── api/
-│   │   ├── __init__.py
-│   │   ├── inference.py
-│   │   ├── main.py
-│   │   ├── schemas.py
-│   │   └── webhooks.py
-│   ├── dashboard/
-│   │   ├── api_client.py
-│   │   ├── app.py
-│   │   └── filters.py
-│   ├── data/
-│   │   ├── __init__.py
-│   │   ├── clean.py
-│   │   └── download.py
-│   └── ml/
-│       ├── __init__.py
-│       ├── artifacts/
-│       │   ├── delay_risk_xgb.json       # versionado
-│       │   └── model_metadata.json       # versionado
-│       ├── compare.py
-│       ├── config.py
-│       ├── config.yaml
-│       ├── evaluate.py
-│       ├── model.py
-│       ├── pipeline.py
-│       └── train.py
-└── tests/
-    ├── test_api.py
-    ├── test_committed_artifact.py
-    ├── test_compare.py
-    ├── test_dashboard_api.py
-    ├── test_dashboard_filters.py
-    ├── test_data_cleaning.py
-    ├── test_data_download.py
-    ├── test_evaluate.py
-    ├── test_inference.py
-    ├── test_pipeline.py
-    └── test_webhooks.py
-```
-
-Los directorios ignorados conservan sus `.gitkeep`. También se ignoran `.env`,
-`.venv/`, `__pycache__/`, `.pytest_cache/`, los CSV de `data/raw/`, el Parquet
-de `data/cleaned/` y los artefactos locales del modelo
-(`delay_risk_xgb.joblib` y `model_comparison.json`).
-
-El repositorio se organiza así:
-
-- `docs/`: entregables y documentación.
-- `data/`: datos del proyecto, separados en `raw/` (crudos) y `cleaned/`
-  (limpios, generados); ambos directorios se ignoran por git.
-- `environment/`: configuración para reproducir el entorno.
-- `src/api/`: API FastAPI, esquemas Pydantic, inferencia y webhooks.
-- `src/dashboard/`: dashboard Streamlit, cliente HTTP y filtros.
-- `src/data/`: descarga y limpieza del dataset.
-- `src/ml/`: entrenamiento, evaluación, comparación y artefactos del modelo.
-- `tests/`: pruebas automatizadas.
+Cada módulo documenta sus opciones con `--help`, por ejemplo
+`python -m src.ml.train --help`.
 
 ## Arquitectura
 
-![Arquitectura](docs/arquitectura.png)
+![Arquitectura NF4 con los flujos de predicción, persistencia y entrenamiento](docs/arquitectura.png)
 
-La aplicación se divide en tres capas:
+- El dashboard consulta pedidos en PostgreSQL, aplica filtros en SQL y guarda
+  alertas, historial y vistas. Si la base responde pero no puede leer los
+  pedidos, muestra datos de ejemplo; una base vacía produce un estado vacío, no
+  datos ficticios. Si PostgreSQL no responde, muestra un error y detiene la
+  carga. El formulario de simulación llama a `POST /predict`.
+- FastAPI carga el modelo y su metadata al arrancar. `/predict` y `/ingest`
+  ejecutan inferencia y pueden lanzar un webhook; solo `/ingest` persiste el
+  pedido y sus líneas.
+- El entrenamiento es offline: DataCo → limpieza por pedido → modelo y metadata
+  que Compose monta en la API en solo lectura.
 
-- **Ingesta y servicio**: API FastAPI sobre Uvicorn. Recibe JSON, valida con
-  Pydantic y carga el modelo en el ciclo de vida (`lifespan`) de la aplicación.
-- **Inteligencia predictiva**: modelo XGBoost en formato nativo y transformación
-  de *features* en memoria, sin I/O a disco durante las peticiones.
-- **Consumo**: dashboard Streamlit que consulta la API y formulario de
-  simulación de pedidos.
+### Por qué PostgreSQL
 
-## API de ingesta y predicción
+Es el único almacén persistente y lo comparten dos procesos independientes (API
+y dashboard). Se eligió PostgreSQL, no un fichero o SQLite, porque el modelo de
+datos es relacional (pedidos, líneas, regiones, alertas, eventos y filtros),
+necesita transacciones y claves foráneas, consultas SQL para filtros y
+agregaciones, y acceso concurrente desde varios contenedores. El `payload` JSON
+conserva la petición original sin renunciar al esquema relacional. En local solo
+se publica en `127.0.0.1`, para usar clientes del host sin exponer la base a la
+LAN.
 
-| Endpoint | Método | Descripción |
-| --- | --- | --- |
-| `/health` | `GET` | Comprueba que el servicio está vivo. No requiere el modelo. |
-| `/ingest` | `POST` | Valida un envío, ejecuta la misma transformación de *features* que el modelo y devuelve el envío validado junto con la predicción. No persiste registros. |
-| `/predict` | `POST` | Valida el mismo contrato y devuelve la predicción del modelo. No persiste registros. |
+### Por qué XGBoost
 
-Ambos endpoints de inferencia responden `503 Service Unavailable` si el
-artefacto no está configurado; no generan predicciones simuladas. Un payload
-inválido responde `422` antes de comprobar la disponibilidad del modelo.
+XGBoost rinde bien con datos tabulares, captura interacciones no lineales y
+exporta un JSON nativo portable entre versiones. La API usa ese JSON y calcula
+contribuciones SHAP con el *booster*. LightGBM se evaluó como retador con
+capacidad equivalente (`max_depth: 6`, `num_leaves: 63`, mismo presupuesto y
+regularización) sobre el mismo *split* temporal: ROC AUC 0.7638 frente a 0.7580
+y mejor *log loss*/*brier*. Al no superar el margen mínimo de mejora
+(`min_improvement: 0.005`), se mantiene XGBoost como modelo desplegado;
+LightGBM queda como alternativa reproducible, no como artefacto de producción.
 
-La respuesta indica `delay_risk` como aviso preventivo cuando la probabilidad
-alcanza el umbral configurado (0.5 en el artefacto de referencia); no confirma
-que el pedido vaya a retrasarse. También devuelve la probabilidad y el umbral
-aplicado. El equipo revisará el equilibrio entre falsas alarmas y retrasos no
-detectados antes de cambiarlo.
+### Por qué FastAPI, Streamlit y Compose
 
-Ejemplo de respuesta:
+FastAPI aporta validación declarativa con Pydantic, OpenAPI automático y soporte
+asíncrono para los webhooks. Streamlit permite una torre de control con filtros,
+mapas y gráficos sin construir un frontend separado. Compose fija Python 3.10 y
+PostgreSQL 16, levanta el sistema completo con un comando y coordina los
+*healthchecks*, de modo que la reproducción no depende del entorno local.
 
-```json
-{
-  "delay_risk": false,
-  "delay_probability": 0.3477,
-  "threshold": 0.5,
-  "interpretation": "Aviso preventivo, no confirmación de que el pedido vaya a retrasarse."
-}
+### Umbral de decisión del modelo
+
+El umbral de producción es **0.5** (`model.threshold` en `config.yaml` y en
+`model_metadata.json`). No se elige sobre el test: el modelo se entrena con
+`train`, se ajusta con `validation` y solo después se evalúa en `test`.
+`delay_risk` se activa con `probability >= threshold`.
+
+`src/ml/artifacts/threshold_analysis.json` mide el compromiso sobre el test
+temporal con coste ilustrativo **FN = 5 × FP**: se asume que un retraso no
+detectado cuesta más que revisar una falsa alarma.
+
+| Umbral | Recall | Precisión | FN | FP | Coste esperado |
+| --- | --- | --- | --- | --- | --- |
+| 0.3 | 99,9 % | 56,5 % | 4 | 5.564 | 5.584 |
+| 0.4 | 74,1 % | 68,4 % | 1.873 | 2.470 | 11.835 |
+| **0.5** | **59,3 %** | **85,1 %** | **2.939** | **750** | **15.445** |
+| 0.6 | 58,8 % | 85,5 % | 2.978 | 718 | 15.608 |
+| 0.7 | 58,0 % | 85,8 % | 3.039 | 695 | 15.890 |
+
+El criterio de coste recomendaría 0.3 (recall casi total, pero 5.564 falsas
+alarmas y precisión del 56,5 %). Se mantiene 0.5 porque el aviso es preventivo y
+se prioriza la precisión (85,1 %) y un volumen de alertas manejable; el informe
+queda versionado para justificar el cambio si el negocio acepta más falsas
+alarmas. El análisis no participa en el entrenamiento ni en el *early stopping*.
+Para regenerarlo:
+
+```bash
+python -m src.ml.threshold_analysis
 ```
 
-### Contrato frente a DataCo
+### Umbrales del dashboard
 
-El dataset se obtiene de
-[DataCo SMART SUPPLY CHAIN FOR BIG DATA ANALYSIS](https://www.kaggle.com/datasets/shashwatwork/dataco-smart-supply-chain-for-big-data-analysis)
-(licencia CC0 1.0). La API se ha contrastado con
-`DataCoSupplyChainDataset.csv` (53 columnas, 180.519 filas y 65.752 pedidos
-distintos). Cada fila representa un artículo de pedido; los pedidos tienen entre
-uno y cinco artículos en este dataset. Por eso, la API recibe atributos comunes
-del pedido y una lista `order_items`. El CSV no se incluye en el repositorio.
+El dashboard no reutiliza el 0.5 del modelo para todo:
+
+- `ALERT_THRESHOLD = 0.60` decide qué pedidos entran en la cola de alertas
+  operativas y colorea los marcadores del mapa (`src/dashboard/app.py`).
+- Los niveles `Alto >= 0.65`, `Medio >= 0.40` y `Bajo < 0.40` clasifican el
+  campo `risk_level` que muestran la tabla y las insignias (`src/db/client.py` y
+  la semilla SQL).
+
+Son reglas de priorización de la interfaz, independientes de la decisión del
+clasificador. Así se separa «el modelo cree que hay riesgo» (0.5) de «operaciones
+quiere atender este pedido antes» (0.60) y del nivel informativo (0.65/0.40).
+
+### Alertas por webhook
+
+Si una predicción activa `delay_risk` y `WEBHOOK_URL` está configurada, tanto
+`/ingest` como `/predict` envían un POST con el evento
+`shipment.delay_risk.preventive_alert`, el pedido validado y la probabilidad,
+umbral e interpretación. No incluye identificadores ni datos personales.
+`WEBHOOK_MAX_ATTEMPTS` (3 por defecto) reintenta errores de transporte, 408, 429
+y 5xx con espera exponencial y timeout de 5 s; otros errores se registran sin
+reintento. Si el destino falla, la API conserva la respuesta de inferencia. El
+envío es asíncrono pero se completa antes de responder, así que puede añadir
+latencia.
+
+## Datos y modelo
+
+### Dataset
+
+Fuente: [DataCo SMART SUPPLY CHAIN FOR BIG DATA
+ANALYSIS](https://www.kaggle.com/datasets/shashwatwork/dataco-smart-supply-chain-for-big-data-analysis)
+(licencia CC0 1.0). `DataCoSupplyChainDataset.csv` tiene 53 columnas, 180.519
+filas y 65.752 pedidos distintos; cada fila es un artículo y un pedido tiene
+entre uno y cinco artículos. El CSV crudo no se versiona.
 
 | Campo de API | Columna de DataCo |
 | --- | --- |
-| `order_date` | `order date (DateOrders)`; la API requiere fecha ISO 8601 |
+| `order_date` | `order date (DateOrders)`; ISO 8601 en la API |
 | `shipping_mode` | `Shipping Mode` |
 | `customer_segment` | `Customer Segment` |
 | `market` | `Market` |
@@ -510,82 +328,267 @@ del pedido y una lista `order_items`. El CSV no se incluye en el repositorio.
 | `order_items[].order_item_quantity` | `Order Item Quantity` |
 | `order_items[].order_item_discount` | `Order Item Discount` |
 
-El contrato contiene solo atributos disponibles al crear el pedido y excluye
-identificadores personales y variables de resultado que podrían causar fuga de
-información. La API transforma estos campos al mismo conjunto de *features* del
-modelo antes de ejecutar la inferencia. Los esquemas usan `extra="forbid"` y
-límites numéricos estrictos, por lo que los campos inesperados o inválidos
-responden `422` por diseño.
+El contrato solo contiene atributos disponibles al crear el pedido. La etiqueta
+`Late_delivery_risk` no se acepta como entrada. Se excluyen variables
+posteriores al envío (`Days for shipping (real)`, `Delivery Status`,
+`shipping date (DateOrders)`) y datos personales o vinculables (`Customer
+Email`, `Customer Fname`, `Customer Lname`, `Customer Password`, `Customer
+Street`, `Customer Zipcode`, `Customer Id`, `Order Customer Id`). Los esquemas
+usan `extra="forbid"` y límites numéricos estrictos: un campo inesperado o
+inválido responde 422. En DataCo las filas de un pedido comparten etiqueta; el
+modelo entrena y predice a nivel de pedido.
 
-La etiqueta objetivo es `Late_delivery_risk`, pero no se acepta como dato de
-entrada. También se excluyen del contrato las variables posteriores al envío
-(por ejemplo, `Days for shipping (real)`, `Delivery Status` y
-`shipping date (DateOrders)`), además de datos personales y vinculables como
-`Customer Email`, `Customer Fname`, `Customer Lname`, `Customer Password`,
-`Customer Street`, `Customer Zipcode`, `Customer Id` y `Order Customer Id`.
-El CSV crudo no se debe subir al repositorio; su ruta local está protegida en
-`.gitignore`. En DataCo las filas de un mismo pedido comparten la etiqueta
-`Late_delivery_risk`; el modelo actual entrena y predice a nivel de pedido.
+### Limpieza y entrenamiento
 
-### Alertas por webhook
+`src/data` descarga y agrega el CSV; `src/ml` entrena. Flujo completo:
 
-Cuando una predicción activa `delay_risk` (probabilidad igual o superior al
-umbral del modelo), tanto `/ingest` como `/predict` envían una notificación HTTP
-POST a `WEBHOOK_URL`, si está configurada. El payload incluye el evento
-`shipment.delay_risk.preventive_alert`, los datos validados del pedido y la
-probabilidad, umbral e interpretación preventiva de la predicción; no incluye
-identificadores ni datos personales. El aviso es preventivo, no una confirmación
-de retraso.
+```bash
+python -m pip install -r environment/requirements-ml.txt
+python -m src.data.download
+python -m src.data.clean
+python -m src.ml.train
+```
 
-`WEBHOOK_MAX_ATTEMPTS` configura los intentos (por defecto, 3). Se reintentan
-fallos de transporte y respuestas HTTP 408, 429 y 5xx, con espera exponencial y
-timeout de 5 segundos por intento. Otros errores HTTP se registran sin reintento.
-Si el destino falla después de los reintentos, se registra el error y la API
-conserva la respuesta de inferencia. Sin `WEBHOOK_URL`, las predicciones se
-devuelven normalmente y no se envía ninguna alerta. El envío usa I/O asíncrona,
-pero se completa antes de responder, por lo que los reintentos pueden aumentar
-la latencia de esa petición.
+`src.data.clean` y `src.ml.train --raw-data ...` descargan los CSV que falten
+salvo `--no-download`. Para limpiar y entrenar en un paso:
 
-En Docker Compose, `WEBHOOK_URL` y `WEBHOOK_MAX_ATTEMPTS` se leen de `.env` y se
-pasan al contenedor de la API. En local, expórtalas en la terminal.
+```bash
+python -m src.ml.train --raw-data data/raw/DataCoSupplyChainDataset.csv
+python -m src.ml.train --data data/cleaned/orders.parquet   # Parquet ya limpio
+```
+
+La limpieza valida la etiqueta y los atributos comunes por pedido, agrega las
+líneas por `Order Id` y guarda el Parquet indicado con `--output`
+(`data/cleaned/orders.parquet` por defecto); `src.ml.train --raw-data` usa la
+ruta de `data.cleaned_path`. Solo conserva señales disponibles al crear el
+pedido: timestamp y componentes de fecha, modo de envío, segmento, mercado,
+región y agregados de artículos. El entrenamiento vive en `src/ml` con
+`requirements-ml.txt`; la imagen `api` no copia ese paquete ni instala
+`kagglehub`, solo monta el artefacto. **Contrato de entrada del entrenamiento:**
+Parquet por pedido con una columna por *feature* (incluido `order_timestamp`,
+segundos Unix) y `Late_delivery_risk` (0/1). Si el Parquet se generó con una
+versión anterior, regenéralo para incluir `order_timestamp`.
+
+El entrenamiento ordena cronológicamente y reserva los segmentos más recientes:
+60 % train, 20 % validación y 20 % test (`validation_size` y `test_size` en
+`config.yaml`). El *split* es temporal, no aleatorio, para evitar fuga de
+información y estimar el rendimiento sobre pedidos futuros. Solo validación se
+usa para *early stopping*; las métricas se calculan una vez sobre test.
+
+### Artefactos
+
+| Fichero | ¿Versionado? | Uso |
+| --- | --- | --- |
+| `delay_risk_xgb.json` | Sí | Modelo nativo portable; la API lo carga con `XGBClassifier().load_model(...)`. |
+| `model_metadata.json` | Sí | *Features*, métricas, umbral, parámetros y nombres de ficheros. |
+| `threshold_analysis.json` | Sí | Análisis de umbrales y coste; justifica la decisión de 0.5. |
+| `delay_risk_xgb.joblib` | No (local) | `XGBClassifier` completo para Python/sklearn; la API no lo necesita. |
+| `model_comparison.json` | No (local) | Informe XGBoost/LightGBM. |
+
+FastAPI carga `delay_risk_xgb.json` y `model_metadata.json` al arrancar. Si
+falta alguno, `/health` sigue funcionando pero `/ingest` y `/predict` responden
+503. Para reentrenar, ejecuta `python -m src.ml.train` y commitea el JSON con su
+metadata; `tests/test_committed_artifact.py` falla si el artefacto deja de
+coincidir con las *features* de `src/data/clean.py`. Para probar otro modelo sin
+tocar el repo, apunta `MODEL_ARTIFACT_DIR` (o `MODEL_ARTIFACT_HOST_DIR` en
+Compose) a otra carpeta con ambos ficheros.
+
+### Comparación con LightGBM
+
+```bash
+python -m src.ml.compare
+```
+
+Ambos modelos usan el mismo *split* temporal, `seed`, capacidad equivalente y
+solo validación para *early stopping*. El informe guarda métricas,
+hiperparámetros, tiempos y veredicto. La decisión se configura con
+`comparison.primary_metric` (`roc_auc`) y `comparison.min_improvement` (0.005):
+LightGBM solo reemplaza a XGBoost si mejora la métrica al menos en ese margen,
+evitando cambios por ruido. El veredicto actual mantiene XGBoost.
+
+## API
+
+| Endpoint | Método | Descripción |
+| --- | --- | --- |
+| `/health` | `GET` | Comprueba que el servicio está vivo. No requiere modelo. |
+| `/ingest` | `POST` | Valida, predice, guarda pedido y líneas y devuelve `shipment_id`. |
+| `/predict` | `POST` | Valida el mismo contrato y devuelve la predicción sin persistir. |
+
+Ambos endpoints de inferencia responden 503 si falta el artefacto; además,
+`/ingest` responde 503 si falla la escritura. No generan predicciones simuladas.
+Un payload inválido responde 422 antes de comprobar el modelo.
+
+Los pedidos de `/ingest` se añaden al histórico con `source = 'ingest'` y estado
+`Estimado` (previsión, no entrega confirmada). `/predict` no escribe en la base.
+
+La inferencia transforma el payload con `build_shipment_features`: alinea las
+columnas con las *features* del artefacto, rellena con cero las categorías no
+vistas y asigna la primera categoría conocida si un grupo queda vacío. La
+respuesta incluye `delay_risk` (`probability >= threshold`),
+`delay_probability`, `threshold`, `interpretation` y hasta cinco
+`feature_contributions` SHAP ordenadas por influencia absoluta. Un valor positivo
+eleva el margen estimado; no es un porcentaje ni una relación causal. El
+dashboard muestra `100 × delay_probability` como porcentaje.
+
+```json
+{
+  "delay_risk": false,
+  "delay_probability": 0.3477,
+  "threshold": 0.5,
+  "interpretation": "Aviso preventivo, no confirmación de que el pedido vaya a retrasarse.",
+  "feature_contributions": [
+    {"feature": "Shipping Mode_Standard Class", "contribution": -0.4632},
+    {"feature": "Shipping Mode_First Class", "contribution": -0.1304},
+    {"feature": "Shipping Mode_Second Class", "contribution": -0.0844},
+    {"feature": "mean_item_discount", "contribution": -0.0751},
+    {"feature": "order_hour", "contribution": -0.0624}
+  ]
+}
+```
+
+Verificación rápida:
+
+```bash
+curl http://localhost:8000/health
+curl -s -X POST http://localhost:8000/predict \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "order_date": "2026-10-16T10:30:00Z",
+    "shipping_mode": "Standard Class",
+    "customer_segment": "Consumer",
+    "market": "Europe",
+    "order_region": "Western Europe",
+    "order_items": [
+      {"product_category_id": 12, "product_price": 49.99,
+       "order_item_quantity": 2, "order_item_discount": 5.0}
+    ]
+  }'
+```
 
 ## Dashboard
 
-El dashboard comprueba la disponibilidad de la API y muestra:
+- Filtros por fechas, riesgo, región y búsqueda por identificador, región, riesgo o estado.
+- Indicadores, mapa, riesgo por región y comparación con el periodo anterior.
+- Gestión de alertas (asignación, notas y transiciones) e historial.
+- Vistas de filtros guardadas.
+- Simulación que envía un pedido a `/predict` y muestra probabilidad, umbral y
+  riesgo.
+- Tabla de envíos filtrada, exportación a CSV e informe Markdown.
 
-- Filtros laterales por rango de fechas, nivel de riesgo y región.
-- Indicadores operativos, mapa y gráfico de riesgo por región sobre un conjunto
-  de envíos de ejemplo.
-- Un formulario de simulación que envía un pedido real a `/predict` y muestra
-  la probabilidad, el umbral y el nivel de riesgo devueltos por la API.
-- Una tabla de envíos recientes de ejemplo, afectada por los filtros.
+El dashboard consulta PostgreSQL al cargar, aplica los filtros en SQL y ajusta el
+rango de fechas a los datos leídos; no es un panel en tiempo real. Crea sus
+tablas de estado de forma idempotente. Si la base responde pero no puede leer los
+pedidos, cae a datos de ejemplo y avisa; si PostgreSQL no responde, muestra un
+error y detiene la carga. Con una base accesible pero vacía muestra un estado
+vacío explícito. Las alertas, su historial y los filtros guardados se comparten
+entre instancias que usan la misma base. Para guardar alertas y filtros necesita
+PostgreSQL.
 
-El dashboard todavía no consulta un histórico real ni agregados de la API; los
-indicadores, el mapa, el gráfico y la tabla usan datos de demostración. El
-formulario sí ejecuta inferencia real contra la API.
+### Base de datos de ejemplo
+
+`docker/db/init/01_schema.sql` y `02_sample_orders.sql` se montan en
+`/docker-entrypoint-initdb.d` y solo se ejecutan con el volumen `pgdata` vacío.
+La semilla contiene 24 pedidos reales de DataCo (73 líneas), estratificados por
+`Late_delivery_risk`, con solo el contrato de `/predict`, IDs y etiqueta
+histórica: sin nombres, correos, identificadores de cliente ni direcciones. La
+probabilidad se calculó offline con el modelo versionado y `risk_level` usa los
+cubos visuales (0.65/0.40), distintos del umbral del modelo (0.5). `regions`
+guarda coordenadas orientativas por región.
+
+Conexión local: host `127.0.0.1`, puerto `${POSTGRES_PORT}` (`5432`), base
+`${POSTGRES_DB}` (`supplychain`), usuario `${POSTGRES_USER}` (`app`) y
+`${POSTGRES_PASSWORD}`. No publiques el puerto como `"5432:5432"` sin IP de
+host: eso expondría la base a la red local. Si no quieres publicar nada, sigue
+funcionando `docker compose exec db psql`.
+
+Para regenerar la semilla desde el CSV local (gitignored):
+
+```bash
+.venv/bin/python -m scripts.generate_db_seed
+```
+
+Consultas útiles:
+
+```bash
+docker compose exec db psql -U app -d supplychain -c "SELECT COUNT(*) FROM shipments;"
+docker compose exec db psql -U app -d supplychain -c \
+  "SELECT shipment_id, order_date, source, risk_level, status FROM shipments WHERE source = 'ingest';"
+docker compose exec db psql -U app -d supplychain -c "SELECT * FROM operational_alerts;"
+```
+
+Sustituye `app` y `supplychain` si cambiaste `POSTGRES_USER` o `POSTGRES_DB`.
+
+Comprobación de ingesta de extremo a extremo:
+
+```bash
+curl -sS -X POST http://localhost:8000/ingest \
+  -H 'Content-Type: application/json' \
+  -d '{"order_date":"2026-10-16T10:30:00Z","shipping_mode":"Standard Class","customer_segment":"Consumer","market":"Europe","order_region":"Western Europe","order_items":[{"product_category_id":12,"product_price":49.99,"order_item_quantity":2,"order_item_discount":5.0}]}'
+```
+
+## Estructura del repositorio
+
+```text
+Grupo7-TFM-PlanetaFP/
+├── .dockerignore / .env.example / .gitignore
+├── .streamlit/config.toml
+├── Dockerfile / docker-compose.yml
+├── data/
+│   ├── raw/                       # CSV de Kaggle (ignorado por git)
+│   └── cleaned/                   # Parquet generado (ignorado por git)
+├── docker/db/init/                # esquema y semilla SQL de PostgreSQL
+├── docs/                          # acuerdo, fases 0-2, arquitectura PNG y Mermaid
+├── environment/                   # requirements.txt y subconjuntos por capa
+├── scripts/generate_db_seed.py    # genera la semilla desde el CSV local
+├── src/
+│   ├── api/                       # main, schemas, inference y webhooks
+│   ├── dashboard/                 # app, api_client, filters y storage
+│   ├── data/                      # clean y download
+│   ├── db/client.py               # acceso SQL compartido API/dashboard
+│   └── ml/
+│       ├── artifacts/             # modelo, metadata y análisis de umbrales
+│       ├── compare.py / config.py / config.yaml
+│       ├── evaluate.py / model.py / pipeline.py
+│       ├── threshold_analysis.py
+│       └── train.py
+└── tests/                         # conftest, db_support y test_*.py
+```
+
+Los directorios ignorados conservan su `.gitkeep`. Se ignoran `.env`, `.venv/`,
+`__pycache__/`, `.pytest_cache/`, los CSV de `data/raw/`, el Parquet de
+`data/cleaned/` y los artefactos locales (`delay_risk_xgb.joblib` y
+`model_comparison.json`). El modelo nativo, su metadata y el informe de umbrales
+sí se versionan; con el modelo y la metadata, `docker compose up` predice sin
+reentrenar.
 
 ## Flujo de trabajo
 
-El equipo trabaja con GitFlow: las tareas se desarrollan en ramas
-`feature/<tarea>`, se revisan mediante PR hacia `develop` y las entregas se
-integran en `main` con su correspondiente *tag*. `main` solo recibe versiones
-preparadas para entrega. El acuerdo completo está en
-[`docs/ACUERDO_DE_TRABAJO.md`](docs/ACUERDO_DE_TRABAJO.md).
+GitFlow: tareas en `feature/<tarea>`, PR revisada hacia `develop` y entregas en
+`main` con *tag*. `main` solo recibe versiones preparadas para entrega. El
+acuerdo completo está en [`docs/ACUERDO_DE_TRABAJO.md`](docs/ACUERDO_DE_TRABAJO.md).
 
-## Solución de problemas
+## Known issues
 
-- **`/predict` o `/ingest` responden 503**: comprueba que existen
-  `src/ml/artifacts/delay_risk_xgb.json` y
-  `src/ml/artifacts/model_metadata.json`, y que `MODEL_ARTIFACT_DIR` apunta al
-  directorio que los contiene.
-- **El dashboard no conecta con la API**: revisa `API_BASE_URL`. En local debe
-  apuntar a `http://127.0.0.1:8000`; en Compose se configura automáticamente a
-  `http://api:8000`.
-- **Puerto ocupado**: cambia `API_PORT` o `DASHBOARD_PORT` en `.env` para
-  Compose, o usa `--port` en `uvicorn` y `--server.port` en `streamlit` para
-  ejecución local.
-- **Faltan datos para entrenar**: ejecuta `python -m src.data.download` y
-  después `python -m src.data.clean`. La aplicación que sirve predicciones no
-  necesita estos pasos.
-- **Error al importar `src.api`**: ejecuta los comandos desde la raíz del
-  repositorio, no desde `src/` ni desde `tests/`.
+Limitaciones conocidas de esta entrega. Se documentan aquí porque corregirlas
+implicaría cambiar el diseño o ampliar el alcance:
+
+- **`/health` no comprueba modelo ni base de datos.** Es un chequeo de
+  *liveness*: puede responder 200 aunque `/predict` o `/ingest` devuelvan 503
+  por falta de artefacto o por PostgreSQL caído. Docker puede marcar el
+  contenedor `api` como `healthy` en ese caso.
+- **La suite completa exige PostgreSQL.** Con PostgreSQL configurado se
+  ejecutan todas las pruebas; sin `TEST_DATABASE_URL` ni `DATABASE_URL`, las de
+  base de datos se omiten para no romper la ejecución.
+- **No hay migraciones de esquema.** `docker/db/init/` solo se ejecuta al crear
+  el volumen `pgdata`. Un cambio de esquema exige aplicar SQL manualmente o
+  recrear la base con `docker compose down -v`, lo que borra alertas, historial
+  y vistas guardadas.
+- **La API y el dashboard exigen `DATABASE_URL` al arrancar.** `/predict` no
+  persiste, pero la API no arranca sin base. El dashboard también la exige y, si
+  PostgreSQL no responde, falla al inicializar su almacenamiento; solo usa datos
+  de ejemplo cuando la base responde pero no puede leer la tabla de pedidos.
+- **Sin autenticación.** La API y el dashboard no implementan autenticación;
+  Compose los publica solo en `127.0.0.1` y no deben exponerse directamente a
+  Internet.
+- **Sin CI ni linting automático.** No hay un *workflow* que ejecute pruebas en
+  cada PR; la verificación es manual con `pytest`.

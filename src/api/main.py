@@ -1,9 +1,14 @@
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 import logging
+import os
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
+
+from src.db.client import create_db_engine, record_shipment
 
 from .inference import InferenceService, load_inference_service
 from .schemas import HealthResponse, IngestResponse, PredictionResponse, ShipmentFeatures
@@ -19,9 +24,17 @@ def create_webhook_client() -> httpx.AsyncClient:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.inference_service = load_inference_service()
-    async with create_webhook_client() as webhook_client:
-        app.state.webhook_client = webhook_client
-        yield
+
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if not database_url:
+        raise ValueError("DATABASE_URL debe apuntar a PostgreSQL.")
+    app.state.db_engine = create_db_engine(database_url)
+    try:
+        async with create_webhook_client() as webhook_client:
+            app.state.webhook_client = webhook_client
+            yield
+    finally:
+        app.state.db_engine.dispose()
 
 
 app = FastAPI(
@@ -57,7 +70,10 @@ async def _predict(
         try:
             await send_high_risk_alert(
                 shipment.model_dump(mode="json"),
-                prediction.model_dump(mode="json"),
+                prediction.model_dump(
+                    mode="json",
+                    exclude={"feature_contributions"},
+                ),
                 webhook_client,
             )
         except (httpx.HTTPError, ValueError):
@@ -76,18 +92,35 @@ async def _predict(
 async def ingest_shipment(
     shipment: ShipmentFeatures,
     request: Request,
-) -> IngestResponse:
+) -> JSONResponse:
     prediction = await _predict(shipment, request)
-    return IngestResponse(
+
+    try:
+        shipment_id = record_shipment(
+            request.app.state.db_engine,
+            shipment.model_dump(mode="json"),
+            prediction.model_dump(mode="json"),
+        )
+    except SQLAlchemyError:
+        logger.exception("No se pudo registrar el pedido recibido")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No se pudo registrar el pedido.",
+        )
+
+    response = IngestResponse(
         status="processed",
         shipment=shipment,
         prediction=prediction,
+        shipment_id=shipment_id,
     )
+    return JSONResponse(content=response.model_dump(mode="json", exclude_none=True))
 
 
 @app.post(
     "/predict",
     response_model=PredictionResponse,
+    response_model_exclude_none=True,
     tags=["predictions"],
 )
 async def predict_shipment(

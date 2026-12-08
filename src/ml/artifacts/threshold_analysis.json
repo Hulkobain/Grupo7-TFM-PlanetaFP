@@ -1,0 +1,85 @@
+{
+  "n_test": 13150,
+  "positive_rate": 0.5496577946768061,
+  "metrics": [
+    {
+      "threshold": 0.3,
+      "true_positives": 7224,
+      "false_positives": 5564,
+      "false_negatives": 4,
+      "true_negatives": 358,
+      "recall": 0.9994465965688988,
+      "precision": 0.5649045980606819,
+      "f1": 0.7218225419664268,
+      "expected_cost": 5584.0,
+      "cost_per_1000_orders": 424.63878326996195
+    },
+    {
+      "threshold": 0.4,
+      "true_positives": 5355,
+      "false_positives": 2470,
+      "false_negatives": 1873,
+      "true_negatives": 3452,
+      "recall": 0.740868843386829,
+      "precision": 0.6843450479233227,
+      "f1": 0.7114860825084701,
+      "expected_cost": 11835.0,
+      "cost_per_1000_orders": 900.0
+    },
+    {
+      "threshold": 0.5,
+      "true_positives": 4289,
+      "false_positives": 750,
+      "false_negatives": 2939,
+      "true_negatives": 5172,
+      "recall": 0.5933868289983398,
+      "precision": 0.8511609446318714,
+      "f1": 0.6992744762370587,
+      "expected_cost": 15445.0,
+      "cost_per_1000_orders": 1174.5247148288972
+    },
+    {
+      "threshold": 0.6,
+      "true_positives": 4250,
+      "false_positives": 718,
+      "false_negatives": 2978,
+      "true_negatives": 5204,
+      "recall": 0.5879911455451023,
+      "precision": 0.855475040257649,
+      "f1": 0.6969498196129879,
+      "expected_cost": 15608.0,
+      "cost_per_1000_orders": 1186.9201520912547
+    },
+    {
+      "threshold": 0.7,
+      "true_positives": 4189,
+      "false_positives": 695,
+      "false_negatives": 3039,
+      "true_negatives": 5227,
+      "recall": 0.5795517432208079,
+      "precision": 0.8576986076986077,
+      "f1": 0.6917107001321003,
+      "expected_cost": 15890.0,
+      "cost_per_1000_orders": 1208.3650190114067
+    }
+  ],
+  "recommended": {
+    "threshold": 0.3,
+    "true_positives": 7224,
+    "false_positives": 5564,
+    "false_negatives": 4,
+    "true_negatives": 358,
+    "recall": 0.9994465965688988,
+    "precision": 0.5649045980606819,
+    "f1": 0.7218225419664268,
+    "expected_cost": 5584.0,
+    "cost_per_1000_orders": 424.63878326996195
+  },
+  "generated_at": "2026-11-30T19:00:06.967419+00:00",
+  "model_file": "src/ml/artifacts/delay_risk_xgb.json",
+  "production_threshold": 0.5,
+  "false_negative_cost": 5.0,
+  "false_positive_cost": 1.0,
+  "split": "test temporal (segmento más reciente, sin participación en entrenamiento ni early stopping)",
+  "config_path": "src/ml/config.yaml"
+}
